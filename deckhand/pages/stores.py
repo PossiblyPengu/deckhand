@@ -11,11 +11,11 @@ from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLay
 from .. import addons, core, stores, streaming
 from ..widgets import Sheet, label
 from .addons import AddonActions
-from .common import (page_header, PAGE_MARGINS, Page, STEAM_STATE, add_heading, keep_row, logo_icon, on_choose,
+from .common import (page_header, PAGE_MARGINS, Searchable, STEAM_STATE, add_heading, keep_row, logo_icon, on_choose,
                      set_pill)
 
 
-class StoresPage(AddonActions, Page):
+class StoresPage(AddonActions, Searchable):
     """Games: game stores, launchers, Arcadia and Xbox PC games, each added to Steam, grouped under headings."""
 
     title = "Games"
@@ -32,6 +32,7 @@ class StoresPage(AddonActions, Page):
         self.list.setIconSize(QSize(44, 44))
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
+        self.add_search(lay)
         self.status = label("", "muted")
         lay.addWidget(self.status)
         self.bar = QProgressBar()
@@ -61,6 +62,7 @@ class StoresPage(AddonActions, Page):
                 self.list.addItem(self._addon_item(addons.addon(key_id)) if kind == "addon" else
                                   self._store_item(stores.store(key_id)))
         keep_row(self.list, row)
+        self._apply_search()
         if self.installed is None and not self.win.busy_with_quietly("store-flatpaks"):
             self.win.run_worker(lambda _s: stores.detect(), self._got_installed, lambda _m: None,
                                 kind="store-flatpaks")
@@ -201,10 +203,3 @@ class StoresPage(AddonActions, Page):
             Sheet.ask(self, f"Couldn't set up {name}", head, ("Close",), detail=rest)
             self.refresh()
         return failed
-
-    def enter(self) -> None:
-        self.refresh()
-        self.list.setFocus()
-
-    def hints(self):
-        return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Back", self.back), ("☰", "Menu", self.win.open_menu)])

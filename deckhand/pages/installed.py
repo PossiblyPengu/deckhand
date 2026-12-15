@@ -10,8 +10,13 @@ from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem
 
 from .. import artwork, core, fixes, saves, streaming
 from ..widgets import Sheet, button, label
-from .common import page_header, KIND_LABEL, PAGE_MARGINS, Page, STEAM_STATE, ago, badge_icon, glyph_icon, on_choose, set_pill
+from .common import (page_header, KIND_LABEL, PAGE_MARGINS, Page, STEAM_STATE, ago, badge_icon, glyph_icon, on_choose,
+                     select_row, set_pill)
 from .threads import SizesThread
+
+ORDERS = ("newest", "name", "size")  # Y cycles the order Installed programs is listed in
+ORDER_LABEL = {"newest": "Newest first", "name": "A to Z", "size": "Largest first"}
+SUBTITLE = "Pick one to fix it, back up its saves, uninstall it or add it back to Steam."
 
 
 class InstalledPage(Page):
@@ -21,11 +26,13 @@ class InstalledPage(Page):
 
     def __init__(self, win):
         super().__init__(win)
+        self.order = self.win.paths.state().get("installed_order")
+        if self.order not in ORDERS:
+            self.order = ORDERS[0]  # (newest first, unless another order was chosen before)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(*PAGE_MARGINS)
         lay.setSpacing(12)
-        page_header(lay, "installed", "Installed programs",
-                    "Pick one to fix it, back up its saves, uninstall it or add it back to Steam.")
+        self.subtitle = page_header(lay, "installed", "Installed programs", f"{ORDER_LABEL[self.order]}  ·  {SUBTITLE}")
         # X opens the search (see x()): the list can grow to dozens of entries.
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search by name")
@@ -75,15 +82,18 @@ class InstalledPage(Page):
         self.leftovers: dict[str, Path] = {}  # "leftover:<folder>" → prefix of an unfinished install
         self.flatpaks: dict[str, str] = {}  # "flatpak:<id>" → a Flathub app Deckhand installed that nothing uses now
         self.thread: SizesThread | None = None
+        self._update_subtitle()
 
     def refresh(self) -> None:
+        picked = self.list.currentItem()
+        picked = picked.data(Qt.ItemDataRole.UserRole) if picked is not None else None
         apps = sorted(self.win.library.load(), key=lambda a: a.installed_at,
                       reverse=True)  # streaming services, stores and add-ons are listed too
         self.apps = {a.id: a for a in apps}
         roots, running = core.steam_roots(), core.steam_is_running()
         entries = core.steam_shortcuts(roots)  # read Steam's list once per refresh
         self.steam = {a.id: core.steam_state(a, roots, running, entries) for a in apps}
-        self.list.clear()
+        rows = []
         for app in apps:
             it = QListWidgetItem(self._text(app))
             icon = artwork.load_icon(app.icon)
@@ -92,7 +102,7 @@ class InstalledPage(Page):
             it.setData(Qt.ItemDataRole.UserRole, app.id)
             state = self.steam.get(app.id, "out")
             set_pill(it, STEAM_STATE[state], "done" if state == "in" else "todo")
-            self.list.addItem(it)
+            rows.append(it)
         busy = self.win.pending.compat_dir if self.win.pending else None
         self.leftovers = {f"leftover:{d.name}": d for d in core.orphan_prefixes(self.win.paths) if d != busy}
         for key, d in self.leftovers.items():
@@ -100,14 +110,21 @@ class InstalledPage(Page):
             it.setIcon(glyph_icon("disc"))
             it.setData(Qt.ItemDataRole.UserRole, key)
             set_pill(it, "Unfinished", "busy")
-            self.list.addItem(it)
+            rows.append(it)
         self.flatpaks = {f"flatpak:{i}": i for i in streaming.unused(self.win.paths, apps, streaming.installed_apps())}
         for key, flatpak in self.flatpaks.items():
             it = QListWidgetItem(f"{streaming.app_name(flatpak)}\nFrom Flathub  ·  Nothing in Deckhand uses it now")
             it.setIcon(glyph_icon("disc"))
             it.setData(Qt.ItemDataRole.UserRole, key)
             set_pill(it, "Not used", "todo")
+            rows.append(it)
+        self.list.clear()
+        for it in self._ordered(rows):
             self.list.addItem(it)
+        if picked is not None:
+            select_row(self.list, picked)  # (the entry that was picked stays picked)
+        if self.list.currentRow() < 0 and self.list.count():
+            self.list.setCurrentRow(0)
         if not (apps or self.leftovers or self.flatpaks):
             self._close_search(focus=False)  # (nothing installed: nothing to search)
         self._apply_search()
@@ -123,14 +140,38 @@ class InstalledPage(Page):
     def _size_thread_done(self, t: SizesThread) -> None:
         if self.thread is t:
             self.thread = None
+            if self.order == "size" and not t.isInterruptionRequested():
+                self._resort()  # (the rest of the sizes are in: largest first again)
+        self._update_subtitle()
         t.deleteLater()
+
+    def _ordered(self, rows: list[QListWidgetItem]) -> list[QListWidgetItem]:
+        """The rows in the chosen order: by name (A to Z, digits first) or size (largest first, the rest last)."""
+        if self.order == "name":
+            return sorted(rows, key=lambda it: self._name(it).casefold())
+        if self.order == "size":
+            return sorted(rows, key=lambda it: (it.data(Qt.ItemDataRole.UserRole) not in self.sizes,
+                                                -self.sizes.get(it.data(Qt.ItemDataRole.UserRole), 0)))
+        return rows  # (newest first: as they were built)
+
+    def _resort(self) -> None:
+        """List the rows in the chosen order again, the picked entry staying picked."""
+        picked = self.list.currentItem()
+        picked = picked.data(Qt.ItemDataRole.UserRole) if picked is not None else None
+        rows = [self.list.takeItem(0) for _ in range(self.list.count())]
+        for it in self._ordered(rows):
+            self.list.addItem(it)
+        if picked is not None:
+            select_row(self.list, picked)
+        self._apply_search()
 
     def _text(self, app: core.App) -> str:
         where = STEAM_STATE[self.steam.get(app.id, "out")]
         if app.kind != "program":
             return f"{app.name}\n{KIND_LABEL[app.kind]}  ·  Added {ago(app.installed_at)}  ·  {where}"
         size = core.human_size(self.sizes[app.id]) if app.id in self.sizes else "…"
-        return f"{app.name}\nInstalled {ago(app.installed_at)}  ·  {size}  ·  {where}"
+        proton = app.runtime_name or "Proton"
+        return f"{app.name}\nInstalled {ago(app.installed_at)}  ·  {size}  ·  {proton}  ·  {where}"
 
     def _leftover_text(self, key: str) -> str:
         d = self.leftovers[key]
@@ -148,6 +189,24 @@ class InstalledPage(Page):
                 it.setText(self._text(self.apps[key]))
             elif key in self.leftovers:
                 it.setText(self._leftover_text(key))
+        self._update_subtitle()
+
+    def _update_subtitle(self) -> None:
+        """The line under the title: the order, the entries shown and how much room they take (… while counted)."""
+        shown, total, counting = 0, 0, False
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.isHidden():
+                continue
+            shown += 1
+            key = it.data(Qt.ItemDataRole.UserRole)
+            if key in self.sizes:
+                total += self.sizes[key]
+            elif key in self.leftovers or (key in self.apps and self.apps[key].kind == "program"):
+                counting = True
+        room = "…" if counting else core.human_size(total)
+        self.subtitle.setText(f"{ORDER_LABEL[self.order]}  ·  {shown} {'entry' if shown == 1 else 'entries'}  ·  "
+                              f"{room}  ·  {SUBTITLE}")
 
     @staticmethod
     def _name(item: QListWidgetItem) -> str:
@@ -174,9 +233,12 @@ class InstalledPage(Page):
         self.empty.setVisible(not installed)  # (only for nothing installed, never for a search that found nothing)
         self.none.setVisible(installed and matches == 0 and bool(text))
         if matches:
-            self.list.setCurrentRow(first)
+            row = self.list.currentRow()
+            if row < 0 or self.list.item(row).isHidden():
+                self.list.setCurrentRow(first)
         if installed and matches == 0 and text:
             self.none_text.setText(f"Nothing matches “{text}”\n{total} {'entry' if total == 1 else 'entries'} hidden")
+        self._update_subtitle()
 
     def _activate(self, item: QListWidgetItem) -> None:
         key = item.data(Qt.ItemDataRole.UserRole)
@@ -210,6 +272,10 @@ class InstalledPage(Page):
                         ("Back up saves", lambda: self.win.back_up_saves(app))]
             if saves.backups(self.win.paths, app.name):
                 actions.append(("Restore saves", lambda: self.win.restore_saves(app)))
+            files = self._installer_files(app)
+            if files:
+                actions.append((f"Delete installer  ({core.human_size(core.files_size(files))})",
+                                lambda: self._delete_installer(app)))
         else:
             actions.append(("Remove", lambda: self.win.uninstall(app)))
         actions.append(("Close", None))
@@ -217,6 +283,24 @@ class InstalledPage(Page):
                            danger=(uninstall,))
         if 0 <= choice < len(actions) and actions[choice][1] is not None:
             actions[choice][1]()
+
+    def _installer_files(self, app: core.App) -> list[Path]:
+        """The setup the program was installed from, if it's still on the Deck, and its .bin parts."""
+        if not app.installer or not Path(app.installer).is_file():
+            return []
+        return [f for f in core.installer_files(Path(app.installer)) if f.exists()]
+
+    def _delete_installer(self, app: core.App) -> None:
+        files = self._installer_files(app)
+        if not files:
+            return
+        names = "\n".join(f"• {f.name}" for f in files[:6]) + ("\n…" if len(files) > 6 else "")
+        if Sheet.ask(self, "Delete the installer?", f"{app.name} stays installed. This deletes:\n{names}",
+                     ("Delete", "Keep"), primary=1, danger=(0,)) != 0:
+            return
+        freed = core.delete_files(files)
+        self.win.flash(f"Freed {core.human_size(freed)}")
+        self.win.refresh_space()
 
     def _choose_proton(self, app: core.App) -> None:
         """Run the program with another Proton (GE-Proton, Experimental, an older one): its launcher is rewritten."""
@@ -291,6 +375,14 @@ class InstalledPage(Page):
         self.search.setFocus()
         self.win.edit_text_with_keyboard(self.search)
 
+    def y(self) -> None:
+        """Y: list Installed programs in the next order: newest first, A to Z, largest first."""
+        if not (self.apps or self.leftovers or self.flatpaks):  # (nothing installed: nothing to sort)
+            return
+        self.order = ORDERS[(ORDERS.index(self.order) + 1) % len(ORDERS)]
+        self.win.paths.remember(installed_order=self.order)
+        self.refresh()
+
     def _close_search(self, focus: bool = True) -> None:
         """The field goes and the search is cleared, so every entry is listed again."""
         if not self._search_open:
@@ -310,8 +402,8 @@ class InstalledPage(Page):
     def hints(self):
         if self._search_open:
             return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Close", self.back),
-                                     ("☰", "Menu", self.win.open_menu)])
+                                     ("Y", "Sort", self.y), ("☰", "Menu", self.win.open_menu)])
         hints = [("A", "Select", self.win.nav_activate), ("B", "Back", self.back)]
-        if self.apps or self.leftovers or self.flatpaks:  # (nothing installed: nothing to search)
-            hints.append(("X", "Search", self.x))
+        if self.apps or self.leftovers or self.flatpaks:  # (nothing installed: nothing to search or sort)
+            hints += [("X", "Search", self.x), ("Y", "Sort", self.y)]
         return self.with_paging([*hints, ("☰", "Menu", self.win.open_menu)])

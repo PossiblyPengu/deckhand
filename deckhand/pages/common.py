@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QScrollArea,
@@ -18,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import __version__, artwork, core, theme, updater
-from ..widgets import HEADING_ROLE, ElideLabel, PILL_ROLE, TONE_ROLE, button, draw_glyph
+from ..widgets import HEADING_ROLE, ElideLabel, PILL_ROLE, TONE_ROLE, button, draw_glyph, label
 
 if TYPE_CHECKING:
     from ..app import MainWindow
@@ -163,9 +165,9 @@ def pixmap(img: QImage, w: int, h: int) -> QPixmap:
                                         Qt.TransformationMode.SmoothTransformation))
 
 
-def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "") -> None:
+def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "") -> QLabel | None:
     """A section page's heading: the section's badge (the same colour and picture as its card on the home screen), the
-    title and one line about it, so each page reads as the card you chose."""
+    title and one line about it, so each page reads as the card you chose. Returns the line, to change it later."""
     from ..widgets import Badge, label
     from .hub import SECTIONS
 
@@ -180,10 +182,13 @@ def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "") 
     words = QVBoxLayout()
     words.setSpacing(2)
     words.addWidget(label(title, "h1"))
+    sub = None
     if subtitle:
-        words.addWidget(label(subtitle, "dim"))
+        sub = label(subtitle, "dim")
+        words.addWidget(sub)
     row.addLayout(words, 1)
     lay.addLayout(row)
+    return sub
 
 
 class Page(QWidget):
@@ -210,6 +215,9 @@ class Page(QWidget):
         self.win.go_hub()
 
     def x(self) -> None:
+        pass
+
+    def y(self) -> None:
         pass
 
     def scroll_area(self) -> QScrollArea | None:
@@ -255,6 +263,95 @@ class Page(QWidget):
         if pct >= 0:
             bar.setValue(pct)
         bar.show()
+
+
+class Searchable(Page):
+    """A page whose list can be searched by name: X opens a field above the list (in Game Mode Steam's own
+    keyboard comes up, as it does for any text box), typing shows only what matches, and B closes it and clears
+    it. A heading stays while one of the entries under it matches. A search that finds nothing says so, where the
+    list was, and how many entries are hidden."""
+
+    def add_search(self, lay: QVBoxLayout) -> None:
+        """Call right after the list is in `lay`: puts the field above it and the "no match" line after it."""
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search by name")
+        self.search.setProperty("keyboard_title", "Search")
+        self.search.textChanged.connect(lambda _text: self._apply_search())
+        self._search_open = False  # (X opened the field, B closes it)
+        self.search.hide()
+        lay.insertWidget(lay.indexOf(self.list), self.search)
+        self.none = QWidget()
+        box = QVBoxLayout(self.none)
+        box.setContentsMargins(0, 8, 0, 0)
+        self.none_text = label("", "muted")
+        box.addWidget(self.none_text)
+        box.addStretch(1)
+        lay.insertWidget(lay.indexOf(self.list) + 1, self.none, 1)
+        self.none.hide()
+
+    def _apply_search(self) -> None:
+        """Show only the entries whose name matches the search; with no match, say so and how many are hidden."""
+        text = self.search.text().strip() if self._search_open else ""
+        total = matches = 0
+        first = -1
+        heading, heading_on = None, False
+        for i in range(self.list.count() + 1):  # (one past the end settles the last heading)
+            it = self.list.item(i) if i < self.list.count() else None
+            if it is None or it.data(HEADING_ROLE):
+                if heading is not None:
+                    heading.setHidden(not heading_on)
+                heading, heading_on = it, False
+                continue
+            total += 1
+            match = not text or text.casefold() in it.text().split("\n", 1)[0].casefold()
+            it.setHidden(not match)
+            # (the D-pad would land on a hidden row otherwise: it can't be picked, so it's passed over)
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable if match
+                        else Qt.ItemFlag.ItemIsEnabled)
+            if match:
+                heading_on = True
+                first = i if first < 0 else first
+                matches += 1
+        self.list.setVisible(matches > 0)
+        self.none.setVisible(matches == 0 and bool(text))
+        row = self.list.currentRow()
+        picked = self.list.item(row) if 0 <= row < self.list.count() else None
+        if matches and (picked is None or picked.isHidden()
+                        or not picked.flags() & Qt.ItemFlag.ItemIsSelectable):
+            self.list.setCurrentRow(first)  # (the row that was picked stays picked when it matches)
+        if matches == 0 and text:
+            self.none_text.setText(f"Nothing matches “{text}”\n{total} {'entry' if total == 1 else 'entries'} hidden")
+
+    def enter(self) -> None:
+        self.refresh()
+        (self.search if self._search_open else self.list).setFocus()
+
+    def x(self) -> None:
+        """X: search the list. In Game Mode Steam's own keyboard comes up, as it does for any text box."""
+        self._search_open = True
+        self.search.show()
+        self.search.setFocus()
+        self.win.edit_text_with_keyboard(self.search)
+
+    def _close_search(self) -> None:
+        """B: the field goes and the search is cleared, so every entry is listed again."""
+        self._search_open = False
+        self.search.hide()
+        self.search.clear()  # (textChanged lists every entry again)
+        self.list.setFocus()
+
+    def back(self) -> None:
+        if self._search_open:
+            self._close_search()
+            return
+        self.win.go_hub()
+
+    def hints(self):
+        if self._search_open:
+            return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Close", self.back),
+                                     ("☰", "Menu", self.win.open_menu)])
+        return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Back", self.back),
+                                 ("X", "Search", self.x), ("☰", "Menu", self.win.open_menu)])
 
 
 def close_steam_first(then: str = "☰ Menu → Installed programs → Add to Steam") -> str:

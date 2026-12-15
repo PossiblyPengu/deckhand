@@ -7,13 +7,15 @@ program's own icon and name and drop it where Steam looks for custom art
 from __future__ import annotations
 
 import functools
+import hashlib
 import zlib
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QRadialGradient
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
+from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath,
+                         QRadialGradient)
 
-from . import core
+from . import core, theme
 
 # Steam's file names for a shortcut's custom artwork, and their sizes.
 STEAM_ART = {
@@ -157,27 +159,55 @@ def render(kind: str, name: str, icon: QImage | None) -> QImage:
 
 
 def write_steam_artwork(appid: int, name: str, icon: QImage | None, grid_dirs: list[Path],
-                        downloaded: dict[str, bytes] | None = None) -> list[str]:
+                        downloaded: dict[str, bytes] | None = None, app_art: str = "",
+                        replace: set[str] | None = None, if_changed: bool = False) -> list[str]:
     """Save artwork for a shortcut in every Steam user's grid folder. Returns the files written.
-    `downloaded`: image files to use instead of drawing (by kind, e.g. from SteamGridDB)."""
+    `downloaded`: image files to use instead of drawing (by kind, e.g. from SteamGridDB).
+    `app_art`: "deckhand" or "arcadia" to use that app's own art set for all four kinds.
+    `replace`: images Deckhand wrote before and may replace; any other existing image wins.
+    `if_changed`: leave images that already show what would be written (only the rest are written)."""
     written: list[str] = []
     if not appid:
         return written
-    downloaded = downloaded or {}
-    images = {kind: render(kind, name, icon) for kind in STEAM_ART if kind not in downloaded}
+    downloaded = {} if app_art else (downloaded or {})
+    replace = {str(p) for p in replace or ()}
+    if app_art:
+        images = {kind: render_app(app_art, kind) for kind in STEAM_ART}
+    else:
+        images = {kind: render(kind, name, icon) for kind in STEAM_ART if kind not in downloaded}
+    payload: dict[str, tuple[bytes, str]] = {}
+    for kind in STEAM_ART:
+        if kind in downloaded:
+            data = downloaded[kind]
+            payload[kind] = (data, ".jpg" if data[:3] == b"\xff\xd8\xff" else ".png")
+        else:
+            payload[kind] = (_png_data(images[kind]), ".png")
     for grid in grid_dirs:
         try:
             grid.mkdir(parents=True, exist_ok=True)
         except OSError:
             continue
         for kind in STEAM_ART:
-            ext = ".jpg" if downloaded.get(kind, b"")[:3] == b"\xff\xd8\xff" else ".png"
+            data, ext = payload[kind]
             target = grid / f"{appid}{kind}{ext}"
-            if any(target.with_suffix(e).exists() for e in (".png", ".jpg", ".jpeg", ".webp")):
+            existing = [target.with_suffix(e) for e in (".png", ".jpg", ".jpeg", ".webp")
+                        if target.with_suffix(e).exists()]
+            if any(str(p) not in replace for p in existing):
                 continue  # user's own art (SteamGridDB, Decky…) wins
+            for p in existing:
+                if p != target:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            if if_changed and target.is_file():
+                try:
+                    if target.read_bytes() == data:
+                        continue  # (already the image Deckhand would write)
+                except OSError:
+                    pass
             try:
-                ok = target.write_bytes(downloaded[kind]) > 0 if kind in downloaded else \
-                    images[kind].save(str(target), "PNG")
+                ok = target.write_bytes(data) > 0
             except OSError:
                 ok = False
             if ok:
@@ -242,6 +272,189 @@ def logo_image(size: int = 256, background: bool = True) -> QImage:
     draw_logo(p, QRectF(0, 0, size, size), background)
     p.end()
     return img
+
+
+# ── Deckhand's and Arcadia's own Steam artwork ───────────────────────────────
+#
+# The two suite apps get a full art set in their own look, painted from the same shapes as their marks: Deckhand's
+# graphite tile with the warm-white "d.", coral full stop and Fraunces wordmark; Arcadia's lilac, deep ink "a." and
+# pink full stop. Every other shortcut keeps the generated art from render().
+
+APP_ART_BG = {"deckhand": ("#23252b", "#0d0e11"), "arcadia": ("#d9cdf7", "#c0aeee")}
+ARCADIA_INK, ARCADIA_DOT = "#2b2238", "#f08fae"
+APP_ART_IDS = {"deckhand": "deckhand", "addon-arcadia": "arcadia"}
+
+
+def app_art_key(app_id: str) -> str:
+    """Which own Steam art set one of Deckhand's apps uses ("deckhand", "arcadia"), or "" for any other shortcut."""
+    return APP_ART_IDS.get(app_id, "")
+
+
+def draw_arcadia_mark(p: QPainter, r: QRectF) -> None:
+    """Arcadia's mark: a lowercase "a" (a ring and a stem) in deep ink, with a pink full stop."""
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    s = min(r.width(), r.height())
+    x0, y0 = r.x() + (r.width() - s) / 2, r.y() + (r.height() - s) / 2
+    u = s / 100
+    t = 11 * u
+    cx, cy, ro = x0 + 40 * u, y0 + 60 * u, 21 * u
+    bowl = QPainterPath()
+    bowl.addEllipse(QPointF(cx, cy), ro, ro)
+    hole = QPainterPath()
+    hole.addEllipse(QPointF(cx, cy), ro - t, ro - t)
+    bowl = bowl.subtracted(hole)
+    stem = QPainterPath()
+    stem.addRoundedRect(QRectF(cx + ro - t, y0 + 36 * u, t, cy + ro - (y0 + 36 * u)), t / 2, t / 2)
+    p.fillPath(bowl.united(stem), QColor(ARCADIA_INK))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(ARCADIA_DOT))
+    d = 7.5 * u
+    p.drawEllipse(QPointF(x0 + 76 * u, y0 + 65 * u), d, d)
+    p.restore()
+
+
+def _wordmark(p: QPainter, rect: QRectF, text: str, px: int, color: str, dot: str = "") -> None:
+    """`text` in Fraunces, centred in `rect` and shrunk to fit, with a round full stop in `dot` after it."""
+    while True:
+        f = QFont(theme.TITLE_FONT)
+        f.setWeight(QFont.Weight.DemiBold)
+        f.setPixelSize(px)
+        fm = QFontMetricsF(f)
+        dot_r = px * 0.115 if dot else 0.0
+        gap = px * 0.07 if dot else 0.0
+        width = fm.horizontalAdvance(text) + (gap + dot_r * 2 if dot else 0.0)
+        if width <= rect.width() or px <= 16:
+            break
+        px -= 2
+    x = rect.x() + (rect.width() - width) / 2
+    baseline = rect.y() + rect.height() / 2 + (fm.ascent() - fm.descent()) / 2
+    p.setFont(f)
+    p.setPen(QColor(color))
+    p.drawText(QPointF(x, baseline), text)
+    if dot:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(dot))
+        p.drawEllipse(QPointF(x + fm.horizontalAdvance(text) + gap + dot_r, baseline - dot_r), dot_r, dot_r)
+
+
+def _art_bg(p: QPainter, w: int, h: int, app_art: str) -> None:
+    top, bottom = APP_ART_BG[app_art]
+    grad = QLinearGradient(0, 0, w * 0.3, h)
+    grad.setColorAt(0, QColor(top))
+    grad.setColorAt(1, QColor(bottom))
+    p.fillRect(0, 0, w, h, grad)
+
+
+def _glow(p: QPainter, w: int, h: int, cx: float, cy: float, radius: float, color: str, alpha: int) -> None:
+    grad = QRadialGradient(QPointF(cx, cy), radius)
+    c0 = QColor(color)
+    c0.setAlpha(alpha)
+    c1 = QColor(color)
+    c1.setAlpha(0)
+    grad.setColorAt(0, c0)
+    grad.setColorAt(1, c1)
+    p.fillRect(0, 0, w, h, grad)
+
+
+def _deckhand_art(p: QPainter, kind: str, w: int, h: int) -> None:
+    if kind == "_logo":
+        _wordmark(p, QRectF(0, 0, w, h), "Deckhand", 170, LOGO_INK, LOGO_DOT)
+        return
+    _art_bg(p, w, h, "deckhand")
+    if kind == "p":
+        _glow(p, w, h, w * 0.5, h * 0.4, w * 0.62, LOGO_INK, 34)
+        draw_logo(p, QRectF(w * 0.23, h * 0.23, w * 0.54, w * 0.54), background=False)
+        _wordmark(p, QRectF(40, h * 0.64, w - 80, h * 0.16), "Deckhand", 96, LOGO_INK, LOGO_DOT)
+    elif kind == "":
+        _glow(p, w, h, w * 0.24, h * 0.5, h * 0.9, LOGO_INK, 34)
+        draw_logo(p, QRectF(70, h * 0.5 - h * 0.34, h * 0.68, h * 0.68), background=False)
+        _wordmark(p, QRectF(380, 60, w - 440, h - 120), "Deckhand", 104, LOGO_INK, LOGO_DOT)
+    else:  # hero: a quiet banner with the mark large and faint on the right (Steam draws the logo over it)
+        _glow(p, w, h, w * 0.32, h * 0.5, h * 1.15, LOGO_INK, 30)
+        _glow(p, w, h, w * 0.9, h * 0.55, h * 0.6, LOGO_DOT, 18)
+        p.save()
+        p.setOpacity(0.12)
+        draw_logo(p, QRectF(w - h * 0.92, h * 0.08, h * 0.84, h * 0.84), background=False)
+        p.restore()
+
+
+def _arcadia_art(p: QPainter, kind: str, w: int, h: int) -> None:
+    if kind == "_logo":
+        _wordmark(p, QRectF(0, 0, w, h), "Arcadia", 170, ARCADIA_INK, ARCADIA_DOT)
+        return
+    _art_bg(p, w, h, "arcadia")
+    if kind == "p":
+        _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, theme.HUB_TINTS[0], 110)
+        _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, theme.HUB_TINTS[1], 90)
+        draw_arcadia_mark(p, QRectF(w * 0.23, h * 0.23, w * 0.54, w * 0.54))
+        _wordmark(p, QRectF(40, h * 0.64, w - 80, h * 0.16), "Arcadia", 96, ARCADIA_INK, ARCADIA_DOT)
+    elif kind == "":
+        _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, theme.HUB_TINTS[0], 110)
+        _glow(p, w, h, w * 0.75, h * 0.8, h * 0.8, theme.HUB_TINTS[1], 90)
+        draw_arcadia_mark(p, QRectF(70, h * 0.5 - h * 0.34, h * 0.68, h * 0.68))
+        _wordmark(p, QRectF(380, 60, w - 440, h - 120), "Arcadia", 104, ARCADIA_INK, ARCADIA_DOT)
+    else:
+        _glow(p, w, h, w * 0.25, h * 0.3, h * 1.1, theme.HUB_TINTS[0], 110)
+        _glow(p, w, h, w * 0.8, h * 0.75, h * 0.9, theme.HUB_TINTS[1], 90)
+        p.save()
+        p.setOpacity(0.16)
+        draw_arcadia_mark(p, QRectF(w - h * 0.92, h * 0.08, h * 0.84, h * 0.84))
+        p.restore()
+
+
+def render_app(app_art: str, kind: str) -> QImage:
+    """One of Deckhand's or Arcadia's own Steam art images: app_art "deckhand" or "arcadia", kind a STEAM_ART key."""
+    if app_art not in APP_ART_BG:
+        raise ValueError(f"no own Steam art for {app_art!r}")
+    w, h = STEAM_ART[kind]
+    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor(0, 0, 0, 0))
+    p = QPainter(img)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+                     | QPainter.RenderHint.TextAntialiasing)
+    (_arcadia_art if app_art == "arcadia" else _deckhand_art)(p, kind, w, h)
+    p.end()
+    return img
+
+
+def file_digest(path: str | Path) -> str:
+    """sha256 of a file ("" if it can't be read): tells Deckhand's own image from what replaced it."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _png_data(img: QImage) -> bytes:
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    buf.close()
+    return data.data()
+
+
+def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
+    """Paths holding exactly the generic art older Deckhand versions drew for Deckhand's or Arcadia's shortcut
+    (before the own art was tracked): the own art can replace those, while anything else is left alone."""
+    if app_art not in APP_ART_BG or not appid:
+        return set()
+    if not any((grid / f"{appid}{kind}.png").is_file() for grid in grid_dirs for kind in STEAM_ART):
+        return set()
+    name = "Deckhand" if app_art == "deckhand" else "Arcadia"
+    icon = logo_image(512) if app_art == "deckhand" else logo("arcadia")
+    drawn = {kind: _png_data(render(kind, name, icon)) for kind in STEAM_ART}
+    out: set[str] = set()
+    for grid in grid_dirs:
+        for kind, data in drawn.items():
+            p = grid / f"{appid}{kind}.png"
+            try:
+                if p.is_file() and p.read_bytes() == data:
+                    out.add(str(p))
+            except OSError:
+                pass
+    return out
 
 
 ICON_SIZES = (32, 48, 64, 128, 256, 512)

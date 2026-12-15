@@ -379,7 +379,7 @@ def arcadia_release(fetch: Callable[[str], bytes] | None = None) -> tuple[str, s
 
 def download_arcadia(progress: Callable[[int, int], None] = lambda done, total: None,
                      fetch: Callable[[str], bytes] | None = None, opener=None, home: Path | None = None,
-                     info: dict | None = None) -> str:
+                     info: dict | None = None, cancelled: Callable[[], bool] = lambda: False) -> str:
     """Download Arcadia's latest AppImage into ~/Applications (over the one there, once it's whole and
     checked against the SHA-256 GitHub lists for it). Returns its version. `info` is filled with what was
     fetched ({"url", "sha", "algo", "verified"}) for the download log."""
@@ -393,7 +393,8 @@ def download_arcadia(progress: Callable[[int, int], None] = lambda done, total: 
             raise core.InstallError("The Arcadia download was damaged. Try again.")
 
     digest = hashlib.sha256()
-    new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check)
+    new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check,
+                              cancelled=cancelled)
     if sha and digest.hexdigest() != sha:
         new.unlink(missing_ok=True)
         raise core.InstallError("The Arcadia download didn't match its checksum. Try again.")
@@ -575,7 +576,8 @@ def nexus_release(fetch: Callable[[str], bytes] | None = None, arch: str | None 
 
 def download_nexus(progress: Callable[[int, int], None] = lambda done, total: None,
                    fetch: Callable[[str], bytes] | None = None, opener=None, home: Path | None = None,
-                   info: dict | None = None, note: Callable[[str], None] = lambda s: None) -> str:
+                   info: dict | None = None, note: Callable[[str], None] = lambda s: None,
+                   cancelled: Callable[[], bool] = lambda: False) -> str:
     """Download the newest Nexus Launcher AppImage (over the one there, once it's whole and checked). Returns
     its version. A copy from the project's own installer is updated where it is. When the release publishes no
     checksum, `note` says so (nothing but "it is a program" can be checked then); `info` is filled with what was
@@ -592,7 +594,8 @@ def download_nexus(progress: Callable[[int, int], None] = lambda done, total: No
             raise core.InstallError("The Nexus Launcher download was damaged. Try again.")
 
     digest = hashlib.sha512()
-    new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check)
+    new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check,
+                              cancelled=cancelled)
     if sha and digest.hexdigest() != sha:
         new.unlink(missing_ok=True)
         raise core.InstallError("The Nexus Launcher download didn't match its checksum. Try again.")

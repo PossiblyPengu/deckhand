@@ -1,12 +1,13 @@
-"""Background work: installs, downloads, size counts and update checks."""
+"""Background work: installs, downloads, size counts, update checks and updates."""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from .. import __version__, core, updater
+from .. import __version__, addons, core, proton, updater
 
 
 class InstallThread(QThread):
@@ -95,3 +96,85 @@ class UpdateDownloadThread(QThread):
             self.failed.emit("")
         except Exception as e:  # noqa: BLE001 — shown to the user
             self.failed.emit(str(e) or type(e).__name__)
+
+
+@dataclass
+class PartResult:
+    """How one of Menu → Updates' parts went (UpdateRunThread)."""
+    version: str = ""  # the version that went in ("" when it didn't)
+    error: str = ""  # why it didn't ("" when it worked, or didn't run)
+    app: core.App | None = None  # (an app set up with a launcher and Steam shortcut: for its artwork)
+    info: dict = field(default_factory=dict)  # what was fetched, for the download log
+    removed: list[str] = field(default_factory=list)  # (GE-Proton: builds for another processor that went)
+
+
+@dataclass
+class UpdateResult:
+    """What came of Menu → Updates' run (UpdateRunThread): how each part it ran went, and whether it was cancelled."""
+    parts: dict[str, PartResult] = field(default_factory=dict)  # id (of updates.SELF_UPDATES) → how it went
+    cancelled: bool = False
+
+
+class UpdateRunThread(QThread):
+    """The updates Menu → Updates runs itself, one after another: Arcadia, Nexus Launcher, GE-Proton and Deckhand's
+    own (`parts` names them in the order to do them). Each gets its download, checksum check and setup; whichever
+    fails, the rest still get theirs."""
+    phase = pyqtSignal(str)  # the download starting now ("Downloading Arcadia…", "Downloading Deckhand 5.0.0…")
+    status = pyqtSignal(str)  # what it's doing when no bytes are moving ("Adding Arcadia to Steam…")
+    progress = pyqtSignal(int, int)
+    done = pyqtSignal(object)  # UpdateResult
+
+    def __init__(self, parts: list[str], update: updater.Update | None, target: Path | None, paths: core.Paths):
+        super().__init__()
+        self.parts, self.update_, self.target, self.paths = parts, update, target, paths
+
+    def run(self) -> None:
+        result = UpdateResult()
+        steps = {"arcadia": self._arcadia, "nexus": self._nexus, "ge-proton": self._ge_proton,
+                 "deckhand": self._deckhand}
+        for part in self.parts:
+            if self.isInterruptionRequested():
+                result.cancelled = True  # (cancelled between two: the rest don't start)
+                break
+            got = PartResult()
+            try:
+                steps[part](got)
+            except updater.Cancelled:
+                result.cancelled = True
+                break
+            except Exception as e:  # noqa: BLE001 — shown to the user
+                got.error = str(e) or type(e).__name__
+            result.parts[part] = got
+        self.done.emit(result)
+
+    def _arcadia(self, got: PartResult) -> None:
+        self.phase.emit("Downloading Arcadia…")
+        info: dict = {}
+        version = addons.download_arcadia(self.progress.emit, info=info, cancelled=self.isInterruptionRequested)
+        self.status.emit("Adding Arcadia to Steam…")
+        got.app = addons.set_up_arcadia(self.paths)
+        got.version, got.info = version, info
+
+    def _nexus(self, got: PartResult) -> None:
+        self.phase.emit("Downloading Nexus Launcher…")
+        info: dict = {}
+        version = addons.download_nexus(self.progress.emit, info=info, note=lambda text: info.update(note=text),
+                                        cancelled=self.isInterruptionRequested)
+        self.status.emit("Adding Nexus Launcher to Steam…")
+        got.app = addons.set_up_nexus(self.paths)
+        got.version, got.info = version, info
+
+    def _ge_proton(self, got: PartResult) -> None:
+        release = proton.latest()
+        self.phase.emit(f"Downloading {release.version}…")
+        proton.install(release, progress=self.progress.emit, status=self.status.emit,
+                       cancelled=self.isInterruptionRequested)
+        got.version = release.version
+        got.info = {"url": release.url, "algo": "sha512", "sha": "(from its .sha512sum file)", "verified": True}
+        got.removed = proton.remove_foreign()
+
+    def _deckhand(self, got: PartResult) -> None:
+        self.phase.emit(f"Downloading Deckhand {self.update_.version}…")
+        tmp = updater.download(self.update_, self.target.parent, self.progress.emit, self.isInterruptionRequested)
+        updater.install(tmp, self.target)
+        got.version = self.update_.version

@@ -30,6 +30,28 @@ DECKY_RELEASE_API = "https://api.github.com/repos/SteamDeckHomebrew/decky-loader
 TIMER = "deckhand-updates"
 EVERY_HOURS = 6
 
+# What Menu → Updates updates by itself, as the update page names them (in the order it names them), and the order it
+# runs them in: Deckhand last, so it is restarted once, when the add-ons are done. (Decky Loader isn't one of them:
+# its installer asks for the admin password.)
+SELF_UPDATES = ("deckhand", "arcadia", "nexus", "ge-proton")
+NAMES = {"deckhand": "Deckhand", "arcadia": "Arcadia", "nexus": "Nexus Launcher", "ge-proton": "GE-Proton"}
+RUN_ORDER = ("arcadia", "nexus", "ge-proton", "deckhand")
+
+
+def label(part: str, version: str) -> str:
+    """One of SELF_UPDATES as the page and messages name it: "Deckhand 9.0.0", "GE-Proton10-30"."""
+    name = NAMES.get(part, part)
+    if version.startswith(name):  # ("GE-Proton10-30", not "GE-Proton GE-Proton10-30")
+        return version
+    return f"{name} {version}" if version else name
+
+
+def joined(names: list[str]) -> str:
+    """"A", "A and B", or "A, B and C"."""
+    if len(names) < 2:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
 
 @dataclass(frozen=True)
 class Found:

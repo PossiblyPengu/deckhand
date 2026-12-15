@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLay
 
 from .. import addons, artwork, core, proton, streaming
 from ..widgets import Sheet, label
-from .common import (page_header, PAGE_MARGINS, Page, LEFT_IN_STEAM, STEAM_STATE, add_heading, keep_row,
+from .common import (page_header, PAGE_MARGINS, Searchable, LEFT_IN_STEAM, STEAM_STATE, add_heading, keep_row,
                      logo_icon, on_choose, set_pill)
 
 
@@ -545,7 +545,7 @@ class AddonActions:
         return failed
 
 
-class AddonsPage(AddonActions, Page):
+class AddonsPage(AddonActions, Searchable):
     """Tools: what helps games run (Proton and friends), Deck tools and Discord, grouped under headings."""
 
     title = "Tools"
@@ -561,6 +561,7 @@ class AddonsPage(AddonActions, Page):
         self.list.setIconSize(QSize(44, 44))
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
+        self.add_search(lay)
         self.status = label("", "muted")
         lay.addWidget(self.status)
         self.bar = QProgressBar()
@@ -583,6 +584,7 @@ class AddonsPage(AddonActions, Page):
             for key in keys:
                 self.list.addItem(self._addon_item(addons.addon(key.split(":", 1)[1])))
         keep_row(self.list, row)
+        self._apply_search()
         if self.installed is None and not self.win.busy_with_quietly("addon-flatpaks"):
             self.win.run_worker(lambda _s: streaming.installed_and_set_up(), self._got_installed, lambda _m: None,
                                 kind="addon-flatpaks")
@@ -597,9 +599,3 @@ class AddonsPage(AddonActions, Page):
         if a is not None:
             self._activate_addon(a)
 
-    def enter(self) -> None:
-        self.refresh()
-        self.list.setFocus()
-
-    def hints(self):
-        return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Back", self.back), ("☰", "Menu", self.win.open_menu)])

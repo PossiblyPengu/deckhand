@@ -6,10 +6,10 @@ from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLay
 
 from .. import betterxcloud, core, streaming
 from ..widgets import Sheet, label
-from .common import page_header, PAGE_MARGINS, Page, STEAM_STATE, logo_icon, on_choose, set_pill
+from .common import page_header, PAGE_MARGINS, Searchable, STEAM_STATE, logo_icon, on_choose, set_pill
 
 
-class StreamingPage(Page):
+class StreamingPage(Searchable):
     """Cloud gaming and home streaming, set up as Steam shortcuts."""
 
     title = "Game streaming"
@@ -27,6 +27,7 @@ class StreamingPage(Page):
         self.list.setIconSize(QSize(44, 44))
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
+        self.add_search(lay)
         self.status = label("", "muted")
         lay.addWidget(self.status)
         self.bar = QProgressBar()
@@ -56,6 +57,7 @@ class StreamingPage(Page):
                 set_pill(it, "In Steam", "done") if self.outside.get(svc.id) else set_pill(it, "Not added yet")
             self.list.addItem(it)
         self.list.setCurrentRow(min(row, self.list.count() - 1))
+        self._apply_search()
         if self.installed is not None:
             have = [f"{streaming.app_name(b)} {'✓' if b in self.installed else '✗'}" for b in streaming.BROWSERS]
             for svc in streaming.SERVICES:
@@ -227,10 +229,3 @@ class StreamingPage(Page):
                     "Google Chrome can't load it. It keeps itself up to date.")
         return (f"Better xCloud is on (it runs in Chromium). Turning it off switches to "
                 f"{self._browser_state(svc, installed, False)}.")
-
-    def enter(self) -> None:
-        self.refresh()
-        self.list.setFocus()
-
-    def hints(self):
-        return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Back", self.back), ("☰", "Menu", self.win.open_menu)])

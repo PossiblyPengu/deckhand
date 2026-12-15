@@ -9,10 +9,10 @@ from PyQt6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QVBoxLayo
 
 from .. import core
 from ..widgets import ElideLabel, button, label
-from .common import PAGE_MARGINS, Page, glyph_icon, on_choose
+from .common import PAGE_MARGINS, Searchable, glyph_icon, on_choose
 
 
-class BrowserPage(Page):
+class BrowserPage(Searchable):
     """A controller-friendly file browser (the desktop file dialog is awkward with a gamepad)."""
 
     title = "Browse"
@@ -33,15 +33,18 @@ class BrowserPage(Page):
         self.list.setIconSize(self.list.iconSize() * 1.6)
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
+        self.add_search(lay)
         self.cwd = Path.home()
         self.roots: list[Path] = []
         self.suffixes: tuple[str, ...] = core.INSTALLER_SUFFIXES
         self.on_pick: Callable[[Path], None] = lambda p: None
         self.on_back: Callable[[], None] = win.go_home
         self.icon_dir, self.icon_file, self.icon_up = glyph_icon("folder"), glyph_icon("download"), glyph_icon("up")
+        self.has_up = False  # whether the list starts with the "Up one folder" row
 
     def open(self, heading: str, places: list[tuple[str, Path]], suffixes: tuple[str, ...],
              on_pick: Callable[[Path], None], on_back: Callable[[], None], start: Path | None = None) -> None:
+        self._close_search()  # (a new browse lists every folder and file again)
         self.heading.setText(heading)
         self.suffixes, self.on_pick, self.on_back = suffixes, on_pick, on_back
         places = [(n, p) for n, p in places if p.is_dir()]
@@ -59,7 +62,8 @@ class BrowserPage(Page):
         self.cwd = path
         self.where.setText(str(path))
         self.list.clear()
-        if path not in self.roots and path.parent != path:
+        self.has_up = path not in self.roots and path.parent != path
+        if self.has_up:
             it = QListWidgetItem(self.icon_up, "Up one folder")
             it.setData(Qt.ItemDataRole.UserRole, str(path.parent))
             self.list.addItem(it)
@@ -84,9 +88,41 @@ class BrowserPage(Page):
             it.setFlags(Qt.ItemFlag.NoItemFlags)
             self.list.addItem(it)
         # Start on the first real entry rather than "Up one folder".
-        has_up = path not in self.roots and path.parent != path
-        self.list.setCurrentRow(1 if has_up and (dirs or files) else 0)
+        self.list.setCurrentRow(1 if self.has_up and (dirs or files) else 0)
+        self._apply_search()
         self.list.setFocus()
+
+    def _apply_search(self) -> None:
+        """X's search: only the folders and files whose name matches (ignoring case) are listed; "Up one folder"
+        stays first when it's shown, an empty folder still says there is nothing to pick, and a search that finds
+        nothing says so and how many entries are hidden."""
+        text = self.search.text().strip() if self._search_open else ""
+        total = matches = 0
+        first = -1
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if (i == 0 and self.has_up) or not it.data(Qt.ItemDataRole.UserRole):
+                continue  # ("Up one folder", and the "Nothing to pick in this folder" line: neither is an entry)
+            total += 1
+            name = Path(str(it.data(Qt.ItemDataRole.UserRole))).name
+            match = not text or text.casefold() in name.casefold()
+            it.setHidden(not match)
+            # (the D-pad would land on a hidden row otherwise: it can't be picked, so it's passed over)
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable if match
+                        else Qt.ItemFlag.ItemIsEnabled)
+            if match:
+                first = i if first < 0 else first
+                matches += 1
+        self.list.setVisible(total == 0 or matches > 0)  # (an empty folder keeps "Nothing to pick in this folder")
+        self.none.setVisible(total > 0 and matches == 0 and bool(text))
+        if matches:
+            row = self.list.currentRow()
+            picked = self.list.item(row) if 0 <= row < self.list.count() else None
+            if picked is None or picked.isHidden() or not picked.flags() & Qt.ItemFlag.ItemIsSelectable \
+                    or (text and row == 0 and self.has_up):
+                self.list.setCurrentRow(first)  # (the row that was picked stays picked when it matches)
+        if total and matches == 0 and text:
+            self.none_text.setText(f"Nothing matches “{text}”\n{total} {'entry' if total == 1 else 'entries'} hidden")
 
     def _activate(self, item: QListWidgetItem) -> None:
         target = item.data(Qt.ItemDataRole.UserRole)
@@ -99,12 +135,19 @@ class BrowserPage(Page):
             self.on_pick(p)
 
     def enter(self) -> None:
-        self.list.setFocus()
+        (self.search if self._search_open else self.list).setFocus()
 
     def hints(self):
-        return self.with_paging([("A", "Open", self.win.nav_activate), ("B", "Back", self.back), ("☰", "Menu", self.win.open_menu)])
+        if self._search_open:
+            return self.with_paging([("A", "Open", self.win.nav_activate), ("B", "Close", self.back),
+                                     ("☰", "Menu", self.win.open_menu)])
+        return self.with_paging([("A", "Open", self.win.nav_activate), ("B", "Back", self.back),
+                                 ("X", "Search", self.x), ("☰", "Menu", self.win.open_menu)])
 
     def back(self) -> None:
+        if self._search_open:
+            self._close_search()
+            return
         if self.cwd not in self.roots and self.cwd.parent != self.cwd:
             self.show_dir(self.cwd.parent)
         else:

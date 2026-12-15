@@ -138,7 +138,8 @@ def latest(fetch: Callable[[str], bytes] | None = None, arch: str | None = None)
 def install(release: Release, roots: Iterable[Path] | None = None,
             progress: Callable[[int, int], None] = lambda done, total: None,
             status: Callable[[str], None] = lambda s: None,
-            fetch: Callable[[str], bytes] | None = None, opener=None) -> Path:
+            fetch: Callable[[str], bytes] | None = None, opener=None,
+            cancelled: Callable[[], bool] = lambda: False) -> Path:
     """Download, check and unpack a release into the first Steam install's compatibilitytools.d."""
     roots = list(core.steam_roots() if roots is None else roots)
     if not roots:
@@ -162,9 +163,12 @@ def install(release: Release, roots: Iterable[Path] | None = None,
     work.mkdir(parents=True)
     try:
         digest = hashlib.sha512()
-        tarball = updater.download_to(release.url, work / "download.tar.gz", progress, opener, digest=digest)
+        tarball = updater.download_to(release.url, work / "download.tar.gz", progress, opener, digest=digest,
+                                      cancelled=cancelled)
         if digest.hexdigest() != expected:
             raise core.InstallError("The GE-Proton download was damaged (its checksum doesn't match). Try again.")
+        if cancelled():
+            raise updater.Cancelled()
         status(f"Unpacking {release.version}…")
         unpacked = work / "unpacked"
         with tarfile.open(tarball) as tf:

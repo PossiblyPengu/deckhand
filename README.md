@@ -33,6 +33,7 @@ Programs Deckhand starts no longer inherit Steam's overlay library, so their out
 ## What it does for you
 
 - **Picks Proton:** GE-Proton if you have it, otherwise Proton Experimental or the newest Proton installed (including on the SD card). If you have none, it offers a one-tap install through Steam.
+- **Checks ProtonDB before installing:** the **Install &lt;name&gt;?** sheet shows what ProtonDB says about the game whose name Steam's store search matches the setup file's, under the installer's size — its tier and the share of reports that say it runs well, e.g. `ProtonDB: Gold · 78% of 1,204 reports say it runs well`, or that it has no reports for this name. The lookup runs in the background and the sheet waits no more than about two seconds for it: offline, or when no store match turns up, there is simply no line. Answers are kept in Deckhand's state for a week per name, so the same installer isn't looked up twice.
 - **Runs Proton the way Steam does**, inside the Steam Linux Runtime, so installers that download files work. If the runtime isn't installed yet, it offers a one-tap install through Steam.
 - **Gives each program its own Windows setup (prefix)**, so one program can't break another.
 - **Shows your internal storage as D: in the installer.** Proton normally offers only C: and Z: ("rootfs", SteamOS's small read-only system partition), which makes installers complain about space. While installing, Z: is hidden and D: is your home folder. Z: comes back afterwards so the program runs normally.
@@ -41,6 +42,8 @@ Programs Deckhand starts no longer inherit Steam's overlay library, so their out
 - **Adds it to the Desktop Mode app menu** (under Games), removed again on uninstall.
 - **Quick install:** for installers made with Inno Setup, NSIS or MSI (most of them), Deckhand offers **Quick install**: the installer uses its own default choices and there is nothing to click. **Install** still shows the installer's own steps, for when you want to pick the folder or options. If a quick install leaves nothing behind, Deckhand says why and removes what it made.
 - **Opens archives:** pick a `.zip`, `.7z`, `.rar` or `.iso` (Install → Browse files, drag and drop, or Open With) and Deckhand unpacks it, finds the setup file inside, and installs from that. The unpacked copy is deleted afterwards. `.zip` needs nothing extra; the others use `bsdtar` or `7z` if the Deck has one.
+- **Searches the folder when browsing:** in Browse files, **X** opens a search field above the list (Steam's keyboard in Game Mode) and filters the folders and files by name as you type, ignoring case; "Up one folder" stays first, a search that finds nothing says so and how many entries are hidden, an empty folder still says there is nothing to pick, and **B** closes the search and lists everything again.
+- **Opens where you left off:** Browse files starts in the last folder you had open (picked a setup from or backed out of) when it's still there, otherwise in Downloads. The Downloads, Desktop, Home and SD card buttons stay at the top to jump to any of them in one press, and **Choose the program** still starts in its C: drive.
 - **Says what went wrong:** when an installer reports an error, the install log and the "Nothing was installed" page say what its exit code usually means (cancelled, another install running, damaged file…).
 - **Frees space afterwards:** one tap deletes the installer, including GOG-style `.bin` parts.
 - **Handles programs that need no install:** if the file *is* the program, it's added as-is — with its folder, if you want (portable programs usually need the files next to them).
@@ -67,6 +70,10 @@ Picking a Linux store again offers to remove it from Steam, or to uninstall the 
 settings and sign-ins stay in `~/.var/app`). Uninstalling a Windows store also deletes the games installed inside it. Games whose anti-cheat blocks Linux won't
 run, whichever store they come from. GOG's offline installers don't need a store at all: install them from **Install**
 like any setup file.
+
+On Games, Game streaming and Tools, **X** searches the list by name as you type and **B** closes the search and lists
+everything again; a heading stays while one of its entries matches, and a search that finds nothing says so, and how many
+entries are hidden.
 
 ## Game streaming
 
@@ -144,7 +151,7 @@ To get the whole suite in one go, add Arcadia (retro games) too: `curl -fsSL …
 
 - **Deckhand puts itself in Steam the first time you open it**, so it is already there in Game Mode (while Steam is running it is handed to Steam, and may show up only after a Steam restart). It does this once: if you remove it later, it isn't added again. To add it by hand: **☰ Menu → Add Deckhand to Steam**. To turn the automatic step off, start it with `DECKHAND_NO_AUTO_STEAM=1`.
 - **Update notifications, in Game Mode too:** every few hours (and a few minutes after you sign in) Deckhand checks in the background for new versions of itself, Arcadia, Nexus Launcher, Decky Loader and GE-Proton, even when it isn't open. Something new comes up as a notification: Steam shows it as a toast in Game Mode, KDE in Desktop Mode, once per version. The home screen's Games or Tools card and the add-on's row then say an update is waiting, with **Update** first when you choose it. It's a systemd user timer (`deckhand-updates.timer`) that runs `deckhand --check-updates`; turn it off with **☰ Menu → Turn off update notifications**.
-- **Updates are built in:** when a new version is out, a banner on the home screen offers **Update now**; the download is checksum-verified and Deckhand restarts into it. **☰ Menu → Updates** lists everything with an update (Deckhand and what it installed for you), and checks again; or run `deckhand --update` in Konsole.
+- **Updates are built in:** when a new version is out, a banner on the home screen offers **Update now**; the download is checksum-verified and Deckhand restarts into it. **☰ Menu → Updates** lists everything with an update (Deckhand and what it installed for you), and checks again. Deckhand, Arcadia, Nexus Launcher and GE-Proton update right there on the update page: the one that is waiting, or with **Update all (N)** every one of them one after another — Deckhand last, restarted once, when they are all done. If one fails, the rest still get theirs and the page says which one failed. Decky Loader opens Tools, since its installer needs your admin password. Or run `deckhand --update` in Konsole.
 - In Desktop Mode you can also right-click any setup `.exe` → **Open With → Deckhand**.
 - If a program shows "Sent to Steam" but isn't in your library, restart Steam (STEAM button → Power → Restart Steam).
 
@@ -162,20 +169,26 @@ Everything Deckhand keeps is in `~/.local/share/deckhand`.
 | Install logs, and each program's last launch (`<name>-launch.log`) | `~/.local/share/deckhand/logs/` |
 | Backup of your Steam shortcuts | `…/userdata/<id>/config/shortcuts.vdf.deckhand-bak` |
 
-**Installed programs** (Home → Installed programs, or the Installed section) shows each program's size and whether
-it's still in Steam. It lists everything Deckhand set up — programs, streaming services, game stores and add-ons —
-to remove them or add them back to Steam. **X** searches the list by name as you type, and **B** closes the search
-and lists everything again; a search that finds nothing says so, and how many entries are hidden. Pick one to:
+**Installed programs** (Home → Installed programs, or the Installed section) shows each program's size, the Proton it
+runs with and whether it's still in Steam. It lists everything Deckhand set up — programs, streaming services, game
+stores and add-ons — to remove them or add them back to Steam. **X** searches the list by name as you type, and **B**
+closes the search and lists everything again; a search that finds nothing says so, and how many entries are hidden. **Y**
+changes the order — newest first, by name (A to Z) or by size (largest first, anything not counted yet last). The line
+under the title says which order is shown, how many entries are listed and how much room they take in all (only the
+entries a search shows, with “…” until the sizes are counted). Pick one to:
 
 - **Fix it:** if it won't start, or says a file is missing (MSVCP140.dll, d3dx9_43.dll, a .NET version…), install
   what it needs into its own Windows setup: the Visual C++ runtimes, the .NET version it was built on (read from its
   own files), or DirectX 9's extra files. Deckhand downloads Microsoft's installers and runs them silently with the
   program's Proton; what happened goes to `logs/<name>-fix.log`.
 - **Proton version:** run the program with another Proton installed on the Deck (GE-Proton, Experimental, an
-  older one); its launcher is rewritten. A newer one usually works better.
+  older one); its launcher is rewritten and the line under its name shows the new Proton straight away. A newer one
+  usually works better.
 - **Back up saves** / **Restore saves:** games keep their saves in the Windows user's folders (Documents, Saved Games,
   AppData), inside the program's Windows setup. A backup zips those (without caches) into `save-backups/`; the five
   newest per program are kept. When you install a program again, the last screen offers its saves back.
+- **Delete installer (size):** when the setup file it was installed from is still on the Deck (and any `.bin` parts
+  beside it), delete it after confirming — the program stays installed, and Deckhand says how much room it freed.
 - **Uninstall:** deletes its Windows folder (including saves kept inside it, so it offers to back them up first), its
   folder on D: if it was installed there, and its Steam shortcut, icon and artwork. While Steam is running (always, in Game Mode)
 Deckhand leaves Steam's list alone and tells you to remove the shortcut in Steam (⚙ → Manage → Remove non-Steam
@@ -188,11 +201,29 @@ GE-Proton is uninstalled from **Tools → GE-Proton**. **☰ Menu → Uninstall 
 app, its menu entry, its update check and its Steam shortcut); what you installed with it stays and keeps working from
 Steam, so uninstall those first if they should go too.
 
+**Back up all saves:** ☰ Menu → **Back up all saves** backs up each installed program that has saves, one after
+another in the background, showing which program it is on. Each gets the same backup as its own **Back up saves** (the
+five newest are kept); programs with nothing to save are skipped. At the end it says how many programs were backed up
+and how much room the new backups take. It appears whenever any installed program has saves, and not while a backup
+is already running.
+
 **SteamGridDB art:** ☰ Menu → **SteamGridDB art** uses library art made by the community on
 [SteamGridDB](https://www.steamgriddb.com) instead of Deckhand's own, for everything Deckhand adds to Steam. It needs
 your free SteamGridDB API key (sign in there, then Preferences → API), entered once. Only a match that shares a word
 with the program's name is used, and what SteamGridDB doesn't have keeps Deckhand's art. Art you added yourself is
 never replaced.
+
+**Deckhand and Arcadia art:** their own Steam shortcuts get their own library art — portrait and wide capsules, hero
+banner and logo — painted in each app's colours (Deckhand's graphite "d." with the coral full stop, Arcadia's pastel
+mark), rather than the generated art other programs use. Deckhand re-applies the art once after each update (adding
+its own shortcut back if it was removed) and whenever Arcadia is set up or updated, replacing only images Deckhand
+wrote itself; art you or SteamGridDB added is never replaced.
+
+**Refresh app art:** ☰ Menu → **Refresh app art** writes Deckhand's and Arcadia's own art again when it has gone
+missing or been replaced, for every Steam user — replacing only images Deckhand wrote itself, never art you or
+SteamGridDB added, and adding no shortcut. It says how many images it refreshed, or that the art is already up to
+date. It appears whenever Deckhand or Arcadia has a Steam shortcut, and choosing ☰ Menu → **Add Deckhand to Steam**
+when Deckhand is already in Steam refreshes its art too.
 
 **Free up space:** ☰ Menu → **Free up space** finds what uninstalled Steam games left behind in every library: shader
 caches (safe to delete: Steam builds them again) and Windows setups (compatdata, which can hold the saves of games
