@@ -82,3 +82,14 @@ class TestSaves(Env):
         self.put_saves(app)
         made = [saves.backup(app, self.paths, now=1_700_000_000 + i * 60) for i in range(saves.KEEP + 2)]
         self.assertEqual(saves.backups(self.paths, app.name), made[::-1][:saves.KEEP])
+
+    def test_older_backups_can_be_deleted_leaving_the_newest(self):
+        app = self.installed()
+        self.put_saves(app)
+        made = [saves.backup(app, self.paths, now=1_700_000_000 + i * 60) for i in range(3)]
+        old = saves.old_backups(self.paths)
+        self.assertEqual(sorted(old), sorted(made[:2]))
+        expected = sum(p.stat().st_size for p in old)
+        self.assertEqual(saves.delete_backups(old), expected)
+        self.assertEqual(saves.backups(self.paths, app.name), [made[2]])
+        self.assertEqual(saves.old_backups(self.paths), [])

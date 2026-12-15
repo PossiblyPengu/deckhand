@@ -1337,27 +1337,50 @@ class MainWindow(QMainWindow):
         if unfinished:
             lines.append(f"•  {len(unfinished)} unfinished install{'s' * (len(unfinished) != 1)}: see Installed "
                          "programs.")
-        if not safe and not setups:
+        groups = saves.backup_sets(self.paths)
+        backups = [p for group in groups for p in group]
+        older = [p for group in groups for p in group[1:]]
+        backup_size = core.files_size(backups)
+        older_size = core.files_size(older)
+        if older:
+            old_programs = sum(1 for group in groups if len(group) > 1)
+            lines.append(f"•  Deckhand's save backups: {len(backups)} "
+                         f"{'backup' if len(backups) == 1 else 'backups'} of {len(groups)} "
+                         f"{'program' if len(groups) == 1 else 'programs'}: {core.human_size(backup_size)} "
+                         f"(older ones: {len(older)} {'backup' if len(older) == 1 else 'backups'} of "
+                         f"{old_programs} {'program' if old_programs == 1 else 'programs'}: "
+                         f"{core.human_size(older_size)}).")
+        if not safe and not setups and not older:
             Sheet.ask(self, "Free up space", "Nothing left over by uninstalled games was found." +
                       ("\n\n" + lines[0] if lines else ""), ("Close",))
             return
-        actions = []
+        choices: list[tuple[str, str, object]] = []
+        danger: list[int] = []
         if safe:
-            actions.append((f"Delete the safe ones ({total(safe)})", safe))
+            choices.append((f"Delete the safe ones ({total(safe)})", "leftovers", safe))
         if setups:
-            actions.append((f"Delete all of it ({total(safe + setups)})", safe + setups))
-        actions.append(("Close", None))
-        choice = Sheet.ask(self, "Free up space", "\n".join(lines), tuple(t for t, _x in actions),
-                           primary=len(actions) - 1, danger=(len(actions) - 2,) if setups else ())
-        if not 0 <= choice < len(actions) or actions[choice][1] is None:
+            danger.append(len(choices))
+            choices.append((f"Delete all of it ({total(safe + setups)})", "leftovers", safe + setups))
+        if older:
+            danger.append(len(choices))
+            choices.append((f"Delete older save backups ({core.human_size(older_size)})", "backups", older))
+        choices.append(("Close", "", None))
+        choice = Sheet.ask(self, "Free up space", "\n".join(lines), tuple(t for t, _k, _x in choices),
+                           primary=len(choices) - 1, danger=tuple(danger))
+        if not 0 <= choice < len(choices) or choices[choice][2] is None:
             return
-        chosen = actions[choice][1]
+        how, chosen = choices[choice][1], choices[choice][2]
 
         def done(freed: int) -> None:
             self.flash(f"Freed {core.human_size(freed)}", ms=5000)
             self.refresh_space()
 
-        self.run_worker(lambda _s: cleanup.delete(chosen), done,
+        def work(_status) -> int:
+            if how == "backups":
+                return saves.delete_backups(chosen)
+            return cleanup.delete(chosen)
+
+        self.run_worker(work, done,
                         lambda m: Sheet.ask(self, "Couldn't delete everything", m, ("Close",)), kind="cleanup")
 
     # ── save backups ─────────────────────────────────────────────────────

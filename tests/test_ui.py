@@ -890,6 +890,105 @@ class TestWindow(Env):
         page.back()  # (with the field closed, B at a top-level place goes back)
         self.assertIs(self.win.stack.currentWidget(), self.win.home)
 
+    def test_browse_files_can_be_sorted(self):
+        from deckhand import app as app_mod
+        sub = self.downloads / "Some Game"
+        sub.mkdir()
+        for name in ("Zebra", "Alpha"):
+            (sub / name).mkdir()
+        (sub / "notes.txt").write_text("not a setup")
+        now = time.time()
+        for name, size, age in (("Big Setup.exe", 5000, 1000), ("New Setup.exe", 100, 10),
+                                ("Old Setup.exe", 1000, 100)):
+            p = sub / name
+            p.write_bytes(b"MZ" * (size // 2))
+            os.utime(p, (now - age, now - age))
+        self.win.browse_installers()
+        page = self.win.browser
+        page.show_dir(sub)
+        self.pump()
+
+        def names():
+            return [page.list.item(i).text().split("     ")[0] for i in range(page.list.count())]
+
+        self.assertEqual(names(), ["Up one folder", "Alpha", "Zebra",
+                                   "Big Setup.exe", "New Setup.exe", "Old Setup.exe"])
+        self.assertEqual(page.order_line.text(), "A to Z")
+        self.assertIn("Y", [h[0] for h in page.hints()])
+        self.assertIn("Sort", [h[1] for h in page.hints()])
+        page.list.setCurrentRow(5)  # Old Setup.exe
+        page.y()  # newest first
+        self.pump()
+        self.assertEqual(names(), ["Up one folder", "Alpha", "Zebra",
+                                   "New Setup.exe", "Old Setup.exe", "Big Setup.exe"])
+        self.assertEqual(page.order_line.text(), "Newest first")
+        self.assertEqual(page.list.currentItem().text().split("     ")[0], "Old Setup.exe")  # (stays picked)
+        self.assertEqual(self.paths.state().get("browse_order"), "newest")
+        # A search still filters by name, and the matches keep the chosen order.
+        page.x()
+        self.pump()
+        page.search.setText("setup")
+        self.pump()
+        shown = [page.list.item(i).text().split("     ")[0] for i in range(page.list.count())
+                 if not page.list.item(i).isHidden()]
+        self.assertEqual(shown, ["Up one folder", "New Setup.exe", "Old Setup.exe", "Big Setup.exe"])
+        self.assertIn("Y", [h[0] for h in page.hints()])
+        page.back()  # (B closes the search)
+        self.pump()
+        page.y()  # largest first, by the size shown beside each file
+        self.pump()
+        self.assertEqual(names(), ["Up one folder", "Alpha", "Zebra",
+                                   "Big Setup.exe", "Old Setup.exe", "New Setup.exe"])
+        self.assertEqual(page.order_line.text(), "Largest first")
+        self.assertEqual(page.list.currentItem().text().split("     ")[0], "Old Setup.exe")
+        self.assertEqual(self.paths.state().get("browse_order"), "size")
+        page.y()  # A to Z again
+        self.pump()
+        self.assertEqual(names(), ["Up one folder", "Alpha", "Zebra",
+                                   "Big Setup.exe", "New Setup.exe", "Old Setup.exe"])
+        self.assertEqual(page.order_line.text(), "A to Z")
+        self.assertEqual(self.paths.state().get("browse_order"), "name")
+        # The order is remembered for the next visit (a new window).
+        page.y()  # newest first
+        self.pump()
+        win = app_mod.MainWindow(self.paths, use_nav=False, check_updates=False)
+        try:
+            for timer in win.startup_timers:
+                timer.stop()
+            win.show()
+            win.browse_installers()
+            again = win.browser
+            again.show_dir(sub)
+            self.pump()
+            self.assertEqual(again.order_line.text(), "Newest first")
+            self.assertEqual([again.list.item(i).text().split("     ")[0] for i in range(again.list.count())],
+                             ["Up one folder", "Alpha", "Zebra",
+                              "New Setup.exe", "Old Setup.exe", "Big Setup.exe"])
+        finally:
+            win.pending = None
+            win.close()
+
+    def test_choose_the_program_uses_the_browse_order(self):
+        (self.downloads / "Dummy Setup.exe").write_bytes(b"MZ")
+        self.win.browse_installers()
+        page = self.win.browser
+        page.y()  # newest first
+        page.y()  # largest first
+        self.assertEqual(page.order_line.text(), "Largest first")
+        self.win.go_home()
+        os.environ["FAKE_NOTHING"] = "1"
+        self.win.start_install(self.add_installer("Tool.exe", 10))
+        self.wait_for(lambda: self.win.stack.currentWidget() is self.win.pick)
+        drive_c = self.win.pending.pfx / "drive_c"
+        drive_c.mkdir(parents=True, exist_ok=True)
+        for name, size in (("Small.exe", 100), ("Big.exe", 5000), ("Medium.exe", 1000)):
+            (drive_c / name).write_bytes(b"MZ" * (size // 2))
+        self.win.browse_program_for_pending()
+        self.assertEqual(page.order_line.text(), "Largest first")
+        names = [page.list.item(i).text().split("     ")[0] for i in range(page.list.count())]
+        self.assertEqual([n for n in names if n.endswith(".exe")],
+                         ["Big.exe", "Medium.exe", "Small.exe"])
+
     def test_nothing_installed_offers_portable(self):
         os.environ["FAKE_NOTHING"] = "1"
         inst = self.add_installer("PortableTool.exe", 10)
@@ -2726,6 +2825,59 @@ class TestWindow(Env):
         self.assertIn("Old Game (2 KB)", texts[0])
         self.assertTrue((apps / "compatdata/555").exists())  # may hold saves: only with "Delete all of it"
         self.assertTrue((apps / "shadercache/100").exists() and (apps / "compatdata/100").exists())
+
+    def test_free_up_space_deletes_only_older_save_backups(self):
+        from deckhand import saves
+        from deckhand.widgets import Sheet
+        folder = saves.backup_dir(self.paths, "Cool Game")
+        folder.mkdir(parents=True)
+        old1 = folder / "2024-01-01 10.00.00.zip"
+        old2 = folder / "2024-01-02 10.00.00.zip"
+        newest = folder / "2024-01-03 10.00.00.zip"
+        other = saves.backup_dir(self.paths, "Other Game")
+        other.mkdir(parents=True)
+        single = other / "2024-01-01 10.00.00.zip"
+        for p, size in ((old1, 1000), (old2, 1000), (newest, 1000), (single, 200)):
+            p.write_bytes(b"x" * size)
+        keep = self.paths.prefixes / "cool-game/pfx/keep.sav"
+        keep.parent.mkdir(parents=True)
+        keep.write_text("saves")
+        seen = []
+
+        def ask(parent, title, text="", buttons=(), **k):
+            seen.append((title, text, buttons, k))
+            if title == "Free up space" and any("older save backups" in b for b in buttons):
+                return list(buttons).index(next(b for b in buttons if "older save backups" in b))
+            return -1
+
+        Sheet.ask = staticmethod(ask)
+        self.win.free_up_space()
+        self.wait_for(lambda: seen)
+        self.wait_for(lambda: not self.win.workers)
+        title, text, buttons, _k = seen[0]
+        self.assertEqual(title, "Free up space")
+        self.assertIn("Deckhand's save backups", text)
+        self.assertIn(f"4 backups of 2 programs: {core.human_size(3200)}", text)
+        self.assertIn(f"2 backups of 1 program: {core.human_size(2000)}", text)
+        self.assertIn("Delete older save backups", buttons[0])
+        self.assertIn(core.human_size(2000), buttons[0])
+        self.assertEqual(buttons[-1], "Close")
+        self.assertEqual(self.win.toast.text(), f"Freed {core.human_size(2000)}")
+        self.assertFalse(old1.exists())
+        self.assertFalse(old2.exists())
+        self.assertTrue(newest.exists())
+        self.assertTrue(single.exists())  # (a program with one backup is never touched)
+        self.assertEqual(keep.read_text(), "saves")  # (saves games keep in their folders stay)
+        # Once no older backup is left, the line and its choice go.
+        seen.clear()
+        self.win.free_up_space()
+        self.wait_for(lambda: seen)
+        self.wait_for(lambda: not self.win.workers)
+        title, text, buttons, _k = seen[0]
+        self.assertEqual(title, "Free up space")
+        self.assertEqual(buttons, ("Close",))
+        self.assertNotIn("save backups", text)
+        self.assertTrue(newest.exists() and single.exists())
 
     def test_remove_duplicate_shortcuts_only_with_steam_closed(self):
         vdf = self.steam / "userdata/12345/config/shortcuts.vdf"

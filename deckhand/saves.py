@@ -82,6 +82,46 @@ def backups(paths: core.Paths, name: str) -> list[Path]:
         return []
 
 
+def backup_sets(paths: core.Paths) -> list[list[Path]]:
+    """Every program's save backups (newest first), from the save-backups folder."""
+    root = paths.root / "save-backups"
+    try:
+        folders = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return []
+    out: list[list[Path]] = []
+    for folder in folders:
+        try:
+            found = sorted(folder.glob("*.zip"), key=lambda p: p.name, reverse=True)
+        except OSError:
+            found = []
+        if found:
+            out.append(found)
+    return out
+
+
+def old_backups(paths: core.Paths) -> list[Path]:
+    """Backups older than each program's newest: they can go, while the newest still restores the program."""
+    return [p for found in backup_sets(paths) for p in found[1:]]
+
+
+def delete_backups(files: list[Path]) -> int:
+    """Delete old backups. Returns the bytes freed."""
+    freed = 0
+    for p in files:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        try:
+            p.unlink()
+        except OSError:
+            pass
+        if not p.exists():
+            freed += size
+    return freed
+
+
 def backup(app: core.App, paths: core.Paths, now: float | None = None) -> Path | None:
     """Zip the program's saves. None if there's nothing to back up."""
     files = save_files(app)

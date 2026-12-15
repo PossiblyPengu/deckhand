@@ -11,6 +11,9 @@ from .. import core
 from ..widgets import ElideLabel, button, label
 from .common import PAGE_MARGINS, Searchable, glyph_icon, on_choose
 
+ORDERS = ("name", "newest", "size")  # Y cycles how Browse files lists folders and files
+ORDER_LABEL = {"name": "A to Z", "newest": "Newest first", "size": "Largest first"}
+
 
 class BrowserPage(Searchable):
     """A controller-friendly file browser (the desktop file dialog is awkward with a gamepad)."""
@@ -19,6 +22,9 @@ class BrowserPage(Searchable):
 
     def __init__(self, win):
         super().__init__(win)
+        self.order = self.win.paths.state().get("browse_order")
+        if self.order not in ORDERS:
+            self.order = ORDERS[0]  # (A to Z, unless another order was chosen before)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(*PAGE_MARGINS)
         lay.setSpacing(12)
@@ -26,6 +32,8 @@ class BrowserPage(Searchable):
         lay.addWidget(self.heading)
         self.where = ElideLabel(obj="muted")
         lay.addWidget(self.where)
+        self.order_line = label(ORDER_LABEL[self.order], "muted")
+        lay.addWidget(self.order_line)
         self.places = QHBoxLayout()
         self.places.setSpacing(10)
         lay.addLayout(self.places)
@@ -73,13 +81,16 @@ class BrowserPage(Searchable):
             entries = []
         dirs = [e for e in entries if e.is_dir() and not e.name.startswith(".")]
         files = [e for e in entries if e.is_file() and e.name.lower().endswith(self.suffixes)]
+        bins = [e for e in entries if e.name.lower().endswith(".bin")]
+        sizes = {f: core.files_size(core.installer_files(f, bins)) for f in files}
+        files = self._ordered(files, sizes)
+        self.order_line.setText(ORDER_LABEL[self.order])
         for d in dirs:
             it = QListWidgetItem(self.icon_dir, d.name)
             it.setData(Qt.ItemDataRole.UserRole, str(d))
             self.list.addItem(it)
-        bins = [e for e in entries if e.name.lower().endswith(".bin")]
         for f in files:
-            size = core.human_size(core.files_size(core.installer_files(f, bins)))
+            size = core.human_size(sizes[f])
             it = QListWidgetItem(self.icon_file, f"{f.name}     {size}")
             it.setData(Qt.ItemDataRole.UserRole, str(f))
             self.list.addItem(it)
@@ -91,6 +102,36 @@ class BrowserPage(Searchable):
         self.list.setCurrentRow(1 if self.has_up and (dirs or files) else 0)
         self._apply_search()
         self.list.setFocus()
+
+    def _ordered(self, files: list[Path], sizes: dict[Path, int]) -> list[Path]:
+        """The files in the chosen order: A to Z, newest first or largest first (folders stay A to Z above)."""
+        def mtime(p: Path) -> float:
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+
+        if self.order == "newest":
+            return sorted(files, key=lambda p: (-mtime(p), p.name.lower()))
+        if self.order == "size":
+            return sorted(files, key=lambda p: (-sizes.get(p, 0), p.name.lower()))
+        return sorted(files, key=lambda p: p.name.lower())
+
+    def y(self) -> None:
+        """Y: list the folders and files in the next order: A to Z, newest first, largest first."""
+        picked = self.list.currentItem()
+        picked = picked.data(Qt.ItemDataRole.UserRole) if picked is not None and not picked.isHidden() else None
+        self.order = ORDERS[(ORDERS.index(self.order) + 1) % len(ORDERS)]
+        self.win.paths.remember(browse_order=self.order)
+        self.show_dir(self.cwd)
+        if picked is not None:
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                if it.data(Qt.ItemDataRole.UserRole) == picked and not it.isHidden():
+                    self.list.setCurrentRow(i)
+                    break
+        if self._search_open:
+            self.search.setFocus()
 
     def _apply_search(self) -> None:
         """X's search: only the folders and files whose name matches (ignoring case) are listed; "Up one folder"
@@ -140,9 +181,10 @@ class BrowserPage(Searchable):
     def hints(self):
         if self._search_open:
             return self.with_paging([("A", "Open", self.win.nav_activate), ("B", "Close", self.back),
-                                     ("☰", "Menu", self.win.open_menu)])
+                                     ("Y", "Sort", self.y), ("☰", "Menu", self.win.open_menu)])
         return self.with_paging([("A", "Open", self.win.nav_activate), ("B", "Back", self.back),
-                                 ("X", "Search", self.x), ("☰", "Menu", self.win.open_menu)])
+                                 ("X", "Search", self.x), ("Y", "Sort", self.y),
+                                 ("☰", "Menu", self.win.open_menu)])
 
     def back(self) -> None:
         if self._search_open:

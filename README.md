@@ -44,6 +44,7 @@ Programs Deckhand starts no longer inherit Steam's overlay library, so their out
 - **Opens archives:** pick a `.zip`, `.7z`, `.rar` or `.iso` (Install → Browse files, drag and drop, or Open With) and Deckhand unpacks it, finds the setup file inside, and installs from that. The unpacked copy is deleted afterwards. `.zip` needs nothing extra; the others use `bsdtar` or `7z` if the Deck has one.
 - **Searches the folder when browsing:** in Browse files, **X** opens a search field above the list (Steam's keyboard in Game Mode) and filters the folders and files by name as you type, ignoring case; "Up one folder" stays first, a search that finds nothing says so and how many entries are hidden, an empty folder still says there is nothing to pick, and **B** closes the search and lists everything again.
 - **Opens where you left off:** Browse files starts in the last folder you had open (picked a setup from or backed out of) when it's still there, otherwise in Downloads. The Downloads, Desktop, Home and SD card buttons stay at the top to jump to any of them in one press, and **Choose the program** still starts in its C: drive.
+- **Sorts the files:** in Browse files, **Y** cycles the order: **A to Z** (today's), **newest first** (the setup file just downloaded at the top) and **largest first** (by the size beside each file). Folders stay first (A to Z) and "Up one folder" stays first; a line under the folder path says which order is shown, and the order is remembered for the next visit, including **Choose the program**. A search still filters by name and the matches keep the chosen order.
 - **Says what went wrong:** when an installer reports an error, the install log and the "Nothing was installed" page say what its exit code usually means (cancelled, another install running, damaged file…).
 - **Frees space afterwards:** one tap deletes the installer, including GOG-style `.bin` parts.
 - **Handles programs that need no install:** if the file *is* the program, it's added as-is — with its folder, if you want (portable programs usually need the files next to them).
@@ -229,7 +230,10 @@ when Deckhand is already in Steam refreshes its art too.
 caches (safe to delete: Steam builds them again) and Windows setups (compatdata, which can hold the saves of games
 without Steam Cloud, so they're only deleted if you choose "Delete all of it"), plus Deckhand's leftover downloads. A
 game that any library lists counts as installed, including games on an SD card that isn't in right now; non-Steam
-shortcuts' folders are always kept.
+shortcuts' folders are always kept. It also counts Deckhand's save backups: when a program has more than one backup,
+**Delete older save backups** removes all but the newest of each (and says how much room it freed), so every program
+can still be restored; a program with a single backup is never touched, and the saves games keep in their own folders
+are never touched either.
 
 **Duplicate shortcuts:** ☰ Menu → **Remove duplicate shortcuts** keeps one of each and removes the extra copies
 (of any non-Steam shortcut, not just Deckhand's). Steam must be closed for this: in Desktop Mode, exit Steam
