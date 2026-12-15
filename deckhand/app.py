@@ -317,7 +317,6 @@ class MainWindow(QMainWindow):
             return known
         if not core._words(name):  # (nothing in the name to search for)
             return ""
-        loop = QEventLoop()
         got = {"line": "", "waiting": True}
 
         def done(answer: protondb.Answer) -> None:
@@ -325,27 +324,26 @@ class MainWindow(QMainWindow):
                 protondb.remember(self.paths, name, answer.line)
             if got["waiting"]:
                 got["line"] = answer.line
-                loop.quit()
+                got["waiting"] = False
 
         def failed(_message: str) -> None:
             if got["waiting"]:
-                loop.quit()
+                got["waiting"] = False
 
-        timer = QTimer(loop)
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-        self.run_worker(lambda _status: protondb.fetch_line(name), done, failed, kind="protondb")
         capture = self.nav.capture if self.nav is not None else None
         if self.nav is not None:  # (a second A while waiting does nothing)
             self.nav.capture = lambda _action, _pressed, _device: None
         try:
-            timer.start(int(self.PROTONDB_WAIT * 1000))
-            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            self.run_worker(lambda _status: protondb.fetch_line(name), done, failed, kind="protondb")
+            deadline = time.monotonic() + self.PROTONDB_WAIT
+            while got["waiting"] and time.monotonic() < deadline:
+                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+                if got["waiting"]:
+                    time.sleep(0.02)
         finally:
             if self.nav is not None:
                 self.nav.capture = capture
             got["waiting"] = False
-            timer.stop()
         return got["line"]
 
     def confirm_install(self, installer: Path) -> bool:

@@ -675,6 +675,7 @@ class TestWindow(Env):
     def test_an_install_starts_while_deckhand_checks_things_in_the_background(self):
         # (On a slow machine the background checks are still running when you pick an installer: no "Finish what's
         # running first" for those. A job that would clash, like an uninstall, still makes it wait.)
+        self._protondb_offline()
         installer = self.add_installer("a.exe", 10)
 
         class Job:
@@ -696,6 +697,7 @@ class TestWindow(Env):
         self.win.workers.clear()
 
     def test_gamepad_actions(self):
+        self._protondb_offline()
         for age, n in ((60, "a.exe"), (0, "b.exe")):  # (b is the newer: first, then a)
             p = self.add_installer(n, 10)
             os.utime(p, (time.time() - age, time.time() - age))
