@@ -164,7 +164,8 @@ Everything Deckhand keeps is in `~/.local/share/deckhand`.
 
 **Installed programs** (Home → Installed programs, or the Installed section) shows each program's size and whether
 it's still in Steam. It lists everything Deckhand set up — programs, streaming services, game stores and add-ons —
-to remove them or add them back to Steam. Pick one to:
+to remove them or add them back to Steam. **X** searches the list by name as you type, and **B** closes the search
+and lists everything again; a search that finds nothing says so, and how many entries are hidden. Pick one to:
 
 - **Fix it:** if it won't start, or says a file is missing (MSVCP140.dll, d3dx9_43.dll, a .NET version…), install
   what it needs into its own Windows setup: the Visual C++ runtimes, the .NET version it was built on (read from its

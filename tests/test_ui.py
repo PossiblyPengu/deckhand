@@ -496,6 +496,83 @@ class TestWindow(Env):
         self.assertIs(self.win.stack.currentWidget(), self.win.home)
         self.assertFalse(self.win.home.manage_btn.isVisible())
 
+    def _library_apps(self, *names):
+        """Library entries without a real install, for a page that only lists them (newest first)."""
+        lib = core.Library(self.paths)
+        apps = lib.load()
+        for i, name in enumerate(names):
+            apps.append(core.App(id=f"program-{name.lower().replace(' ', '-')}", name=name,
+                                 exe=str(self.tmp / f"{name}.exe"), prefix=str(self.tmp / f"prefix-{i}"),
+                                 runtime_name="", runtime_kind="", runtime_path="",
+                                 installed_at=time.time() - i * 60))
+        lib.save(apps)
+
+    def test_installed_programs_can_be_searched(self):
+        from PyQt6.QtWidgets import QApplication
+        from deckhand.widgets import PILL_ROLE
+        self._library_apps("Cool Game", "Steam App", "Other Program")
+        opened = []
+        self.win.edit_text_with_keyboard = lambda field: opened.append(field)  # (no keyboard here)
+        self.win.show_installed()
+        page = self.win.installed
+        self.assertEqual(page.list.count(), 3)
+        self.assertFalse(page.search.isVisible())  # (closed: every entry is listed)
+        self.assertIn("X", [h[0] for h in page.hints()])
+        page.x()  # X opens the field (with Steam's keyboard, as any text box)
+        self.pump()
+        self.assertEqual(opened, [page.search])
+        self.assertTrue(page.search.isVisible())
+        self.assertIs(QApplication.focusWidget(), page.search)
+        self.assertIn("Close", [h[1] for h in page.hints()])
+        self.assertNotIn("X", [h[0] for h in page.hints()])
+        self.wait_for(lambda: page.thread is None)  # (the sizes are in before the rows are compared)
+        pills = {page.list.item(i).text().split("\n")[0]: page.list.item(i).data(PILL_ROLE) for i in range(3)}
+        texts = {page.list.item(i).text().split("\n")[0]: page.list.item(i).text() for i in range(3)}
+        page.search.setText("o")  # (ignoring case, and only the name: "Steam App" has no "o")
+        self.pump()
+        shown = [page.list.item(i).text().split("\n")[0] for i in range(3) if not page.list.item(i).isHidden()]
+        self.assertEqual(shown, ["Cool Game", "Other Program"])
+        self.assertFalse(page.list.isHidden())
+        self.assertEqual(page.list.item(0).data(PILL_ROLE), pills["Cool Game"])  # (its pill and size stay)
+        self.assertEqual(page.list.item(0).text(), texts["Cool Game"])
+        self.assertEqual(page.list.currentItem().text().split("\n")[0], "Cool Game")
+        # The D-pad passes over the hidden row: down from the first match lands on the second.
+        page.list.setFocus()
+        self.pump()
+        self.win.nav.move("down")
+        self.assertEqual(page.list.currentItem().text().split("\n")[0], "Other Program")
+        page._on_size("program-cool-game", 1234)  # a size that arrives while the search is on
+        self.assertIn("1 KB", page.list.item(0).text())
+        # Nothing matches: say so, and how many entries are hidden.
+        page.search.setText("zzz")
+        self.pump()
+        self.assertTrue(page.list.isHidden())
+        self.assertTrue(page.none.isVisible())
+        self.assertTrue(page.empty.isHidden())  # (that page is only for nothing installed)
+        self.assertIn("Nothing matches “zzz”", page.none_text.text())
+        self.assertIn("3 entries hidden", page.none_text.text())
+        # B closes the field and clears it: every entry is back, and the page stays.
+        page.back()
+        self.pump()
+        self.assertFalse(page.search.isVisible())
+        self.assertEqual(page.search.text(), "")
+        self.assertFalse(page.list.isHidden())
+        self.assertTrue(page.none.isHidden())
+        self.assertIs(self.win.stack.currentWidget(), page)
+        self.assertEqual(sum(page.list.item(i).isHidden() for i in range(3)), 0)
+        self.assertIs(QApplication.focusWidget(), page.list)
+        page.back()  # (with the field closed, B goes back)
+        self.assertIs(self.win.stack.currentWidget(), self.win.hub)
+
+    def test_with_nothing_installed_there_is_nothing_to_search(self):
+        self.win.show_installed()
+        page = self.win.installed
+        self.assertEqual(page.list.count(), 0)
+        page.x()
+        self.pump()
+        self.assertFalse(page.search.isVisible())
+        self.assertFalse(page.empty.isHidden())  # (the "Nothing installed yet" page)
+
     def test_a_program_can_run_with_another_proton(self):
         import shutil
         inst = self.add_installer("Cool Game Setup.exe", 10)

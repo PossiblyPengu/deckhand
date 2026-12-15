@@ -6,7 +6,7 @@ from typing import Callable
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QIcon, QPixmap
-from PyQt6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout, QWidget
 
 from .. import artwork, core, fixes, saves, streaming
 from ..widgets import Sheet, button, label
@@ -26,6 +26,14 @@ class InstalledPage(Page):
         lay.setSpacing(12)
         page_header(lay, "installed", "Installed programs",
                     "Pick one to fix it, back up its saves, uninstall it or add it back to Steam.")
+        # X opens the search (see x()): the list can grow to dozens of entries.
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search by name")
+        self.search.setProperty("keyboard_title", "Find a program")
+        self.search.textChanged.connect(lambda _text: self._apply_search())
+        self._search_open = False  # (X opened the field, B closes it)
+        self.search.hide()
+        lay.addWidget(self.search)
         self.list = QListWidget()
         self.list.setIconSize(QSize(44, 44))
         on_choose(self.list, self._activate)
@@ -46,6 +54,15 @@ class InstalledPage(Page):
             box.addLayout(row)
         box.addStretch(1)
         lay.addWidget(self.empty, 1)
+        # A search that finds nothing: say so where the list was, and how many entries are hidden.
+        self.none = QWidget()
+        none_box = QVBoxLayout(self.none)
+        none_box.setContentsMargins(0, 8, 0, 0)
+        self.none_text = label("", "muted")
+        none_box.addWidget(self.none_text)
+        none_box.addStretch(1)
+        lay.addWidget(self.none, 1)
+        self.none.hide()
         self.status = label("", "muted")
         lay.addWidget(self.status)
         self.bar = QProgressBar()
@@ -91,11 +108,9 @@ class InstalledPage(Page):
             it.setData(Qt.ItemDataRole.UserRole, key)
             set_pill(it, "Not used", "todo")
             self.list.addItem(it)
-        shown = bool(apps or self.leftovers or self.flatpaks)
-        self.list.setVisible(shown)
-        self.empty.setVisible(not shown)
-        if shown:
-            self.list.setCurrentRow(0)
+        if not (apps or self.leftovers or self.flatpaks):
+            self._close_search(focus=False)  # (nothing installed: nothing to search)
+        self._apply_search()
         if self.thread is not None:
             self.thread.requestInterruption()  # it clears self.thread when it's done; never touch a dead one
         t = SizesThread([(a.id, core.app_paths(a)) for a in apps if a.kind == "program" and a.id not in self.sizes]
@@ -133,6 +148,35 @@ class InstalledPage(Page):
                 it.setText(self._text(self.apps[key]))
             elif key in self.leftovers:
                 it.setText(self._leftover_text(key))
+
+    @staticmethod
+    def _name(item: QListWidgetItem) -> str:
+        """An entry's name: the first line of its row (a program's, a store's, an unfinished install's)."""
+        return item.text().split("\n", 1)[0]
+
+    def _apply_search(self) -> None:
+        """Show only the entries whose name matches the search; with no match, say so and how many are hidden."""
+        text = self.search.text().strip() if self._search_open else ""
+        total, matches, first = 0, 0, -1
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            total += 1
+            match = not text or text.casefold() in self._name(it).casefold()
+            it.setHidden(not match)
+            # (the D-pad would land on a hidden row otherwise: it can't be picked, so it's passed over)
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable if match
+                        else Qt.ItemFlag.ItemIsEnabled)
+            if match:
+                first = i if first < 0 else first
+                matches += 1
+        installed = bool(self.apps or self.leftovers or self.flatpaks)
+        self.list.setVisible(installed and matches > 0)
+        self.empty.setVisible(not installed)  # (only for nothing installed, never for a search that found nothing)
+        self.none.setVisible(installed and matches == 0 and bool(text))
+        if matches:
+            self.list.setCurrentRow(first)
+        if installed and matches == 0 and text:
+            self.none_text.setText(f"Nothing matches “{text}”\n{total} {'entry' if total == 1 else 'entries'} hidden")
 
     def _activate(self, item: QListWidgetItem) -> None:
         key = item.data(Qt.ItemDataRole.UserRole)
@@ -232,7 +276,42 @@ class InstalledPage(Page):
 
     def enter(self) -> None:
         self.refresh()
-        (self.list if self.list.isVisible() else self.start_buttons[0]).setFocus()
+        if self._search_open:
+            target = self.search  # (the search stays open: keep typing)
+        else:
+            target = self.list if self.list.isVisible() else self.start_buttons[0]
+        target.setFocus()
+
+    def x(self) -> None:
+        """X: search the list. In Game Mode Steam's own keyboard comes up, as it does for any text box."""
+        if not (self.apps or self.leftovers or self.flatpaks):  # (nothing installed: nothing to search)
+            return
+        self._search_open = True
+        self.search.show()
+        self.search.setFocus()
+        self.win.edit_text_with_keyboard(self.search)
+
+    def _close_search(self, focus: bool = True) -> None:
+        """The field goes and the search is cleared, so every entry is listed again."""
+        if not self._search_open:
+            return
+        self._search_open = False
+        self.search.hide()
+        self.search.clear()  # (textChanged lists them all again)
+        if focus:
+            (self.list if self.list.isVisible() else self.start_buttons[0]).setFocus()
+
+    def back(self) -> None:
+        if self._search_open:
+            self._close_search()
+            return
+        self.win.go_hub()
 
     def hints(self):
-        return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Back", self.back), ("☰", "Menu", self.win.open_menu)])
+        if self._search_open:
+            return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Close", self.back),
+                                     ("☰", "Menu", self.win.open_menu)])
+        hints = [("A", "Select", self.win.nav_activate), ("B", "Back", self.back)]
+        if self.apps or self.leftovers or self.flatpaks:  # (nothing installed: nothing to search)
+            hints.append(("X", "Search", self.x))
+        return self.with_paging([*hints, ("☰", "Menu", self.win.open_menu)])
