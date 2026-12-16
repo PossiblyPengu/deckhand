@@ -52,7 +52,6 @@ class TestWindow(Env):
 
     def tearDown(self):
         from deckhand.widgets import Sheet
-        Sheet.ask = self._orig_ask
         core.steam_roots = self._orig_roots
         self.win.nav and self.win.nav.stop()
         self.win.pending = None  # (closing would otherwise ask about an unfinished pick)
@@ -64,6 +63,7 @@ class TestWindow(Env):
         from PyQt6.QtCore import QEvent
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         self.pump()
+        Sheet.ask = self._orig_ask  # (after pending callbacks ran: none opens a real dialog)
         super().tearDown()
 
     @staticmethod
@@ -1447,12 +1447,15 @@ class TestWindow(Env):
         for i, (name, kind, proton) in enumerate((("Cool Game", "program", "GE-Proton9-20"),
                                                   ("Story Game", "program", "Proton 9.0"),
                                                   ("Amazon Luna", "stream", ""))):
-            pfx = self.paths.prefixes / core.slugify(name)
-            exe = pfx / "pfx/drive_c/Program Files" / name / "game.exe"
-            exe.parent.mkdir(parents=True, exist_ok=True)
-            exe.write_bytes(b"MZ")
-            entries.append(core.App(id=f"{kind}-{core.slugify(name)}", name=name, exe=str(exe),
-                                    prefix=str(pfx) if kind == "program" else "", runtime_name=proton,
+            pfx = self.paths.prefixes / core.slugify(name) if kind == "program" else None
+            exe = ""
+            if pfx is not None:
+                path = pfx / "pfx/drive_c/Program Files" / name / "game.exe"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"MZ")
+                exe = str(path)
+            entries.append(core.App(id=f"{kind}-{core.slugify(name)}", name=name, exe=exe,
+                                    prefix=str(pfx) if pfx is not None else "", runtime_name=proton,
                                     runtime_kind="proton" if proton else "", runtime_path="",
                                     kind=kind, installed_at=now - 2 * 3600 - i))
         lib.save(entries)
@@ -2844,6 +2847,10 @@ class TestWindow(Env):
         keep = self.paths.prefixes / "cool-game/pfx/keep.sav"
         keep.parent.mkdir(parents=True)
         keep.write_text("saves")
+        lib = core.Library(self.paths)
+        lib.save([core.App(id="program-cool-game", name="Cool Game", exe=str(self.tmp / "game.exe"),
+                           prefix=str(self.paths.prefixes / "cool-game"), runtime_name="", runtime_kind="",
+                           runtime_path="", installed_at=time.time())])
         seen = []
 
         def ask(parent, title, text="", buttons=(), **k):
