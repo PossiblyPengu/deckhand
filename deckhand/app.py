@@ -1443,7 +1443,7 @@ class MainWindow(QMainWindow):
                 self.toast.dismiss(shown.pop())
             Sheet.ask(self, "Couldn't back up the saves", message, ("Close",))
 
-        self.run_worker(run, finished, failed, kind="saves")
+        self.run_worker(run, finished, failed, status=say, kind="saves")
 
     def restore_saves(self, app: core.App, then: Callable[[], None] = lambda: None) -> None:
         """Pick one of the program's backups and put its saves back."""

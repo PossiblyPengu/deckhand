@@ -444,16 +444,19 @@ def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
         return set()
     name = "Deckhand" if app_art == "deckhand" else "Arcadia"
     icon = logo_image(512) if app_art == "deckhand" else logo("arcadia")
-    drawn = {kind: _png_data(render(kind, name, icon)) for kind in STEAM_ART}
+    # Compare decoded pixels rather than PNG bytes: metadata and compression can differ.
+    # Round-trip the reference through PNG too, so any alpha conversion during saving matches.
+    fmt = QImage.Format.Format_ARGB32
+    drawn = {kind: QImage.fromData(_png_data(render(kind, name, icon)), "PNG").convertToFormat(fmt)
+             for kind in STEAM_ART}
     out: set[str] = set()
     for grid in grid_dirs:
-        for kind, data in drawn.items():
+        for kind, image in drawn.items():
             p = grid / f"{appid}{kind}.png"
-            try:
-                if p.is_file() and p.read_bytes() == data:
-                    out.add(str(p))
-            except OSError:
-                pass
+            existing = load_icon(str(p)) if p.is_file() else None
+            if existing is not None and existing.colorSpace() == image.colorSpace() \
+                    and existing.convertToFormat(fmt) == image:
+                out.add(str(p))
     return out
 
 

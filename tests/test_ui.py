@@ -534,6 +534,7 @@ class TestWindow(Env):
 
     def test_refresh_app_art_from_the_menu_restores_missing_and_deckhands_images(self):
         from unittest import mock
+        from PyQt6.QtGui import QImage
         from deckhand import app as app_mod
         from deckhand import artwork
         fake_exe = self.tmp / "deckhand-bin"
@@ -564,6 +565,13 @@ class TestWindow(Env):
         arc_id = core.find_shortcut(str(appimage))
         artwork.write_steam_artwork(deck_id, "Deckhand", artwork.logo_image(512), [grid, grid2])
         artwork.write_steam_artwork(arc_id, "Arcadia", artwork.logo("arcadia"), [grid, grid2])
+        # Include a legacy logo stored with different PNG metadata. It is still Deckhand's drawing.
+        old_logo = grid2 / f"{arc_id}_logo.png"
+        original = old_logo.read_bytes()
+        image = QImage(str(old_logo))
+        image.setText("Description", "Legacy Arcadia logo")
+        self.assertTrue(image.save(str(old_logo), "PNG"))
+        self.assertNotEqual(old_logo.read_bytes(), original)
         (grid / f"{deck_id}_hero.png").unlink()  # (missing)
         mine = grid / f"{deck_id}p.png"
         mine.write_bytes(b"my own art")  # (replaced by the user)
@@ -587,6 +595,9 @@ class TestWindow(Env):
                 got = artwork.load_icon(str(g / f"{arc_id}{kind}.png"))
                 want = artwork.render_app("arcadia", kind)
                 self.assertEqual(got.pixelColor(8, 8).rgba(), want.pixelColor(8, 8).rgba(), (g, kind))
+        expected = {str(g / f"{appid}{kind}.png") for g in (grid, grid2)
+                    for appid in (deck_id, arc_id) for kind in artwork.STEAM_ART} - {str(mine)}
+        self.assertEqual(set(self.paths.state().get("app_art_files", {})), expected)
         self.assertEqual(self.win.toast.text(), "Refreshed 15 images")
         self.assertEqual(len(core.steam_shortcuts([self.steam])), 2)  # (no duplicate shortcuts)
 
@@ -881,13 +892,21 @@ class TestWindow(Env):
         self.assertIs(self.win.stack.currentWidget(), page)
         self.assertIs(QApplication.focusWidget(), page.list)
 
-        # Opening Browse files again starts with the field closed and everything listed.
+        # Reopening remembers the folder the setup was picked from, but not the active search.
+        page.show_dir(sub)
         page.x()
-        page.search.setText("cool")
+        page.search.setText("xyz")
         self.pump()
+        self.assertTrue(page.list.isHidden())
         self.win.browse_installers()
         self.assertFalse(page.search.isVisible())
         self.assertEqual(page.search.text(), "")
+        self.assertEqual(page.cwd, sub)
+        self.assertFalse(page.list.isHidden())
+        self.assertEqual([it.isHidden() for it in rows()], [False, False])
+        self.assertEqual(names(), ["Up one folder", "setup.exe"])
+        page.back()
+        self.assertEqual(page.cwd, self.downloads)
         self.assertEqual(names(), ["Cool Game", "Empty", "Other Setup.exe"])
         page.back()  # (with the field closed, B at a top-level place goes back)
         self.assertIs(self.win.stack.currentWidget(), self.win.home)
