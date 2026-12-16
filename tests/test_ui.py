@@ -3820,6 +3820,112 @@ class TestWindow(Env):
         self.assertEqual(checked, [("deckhand", True), ("addons", None)])
         self.assertEqual(self.asked, [])
 
+    def test_updates_sheet_says_when_the_list_was_last_checked(self):
+        import time as _time
+        from deckhand import updates
+        from deckhand.widgets import Sheet
+        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
+        seen = []
+
+        def ask(parent, title, text="", b=(), **k):
+            seen.append((title, text))
+            return -1
+
+        Sheet.ask = staticmethod(ask)
+        self.win.show_updates()
+        self.assertEqual(seen[-1][0], "Updates")
+        self.assertNotIn("Checked", seen[-1][1])  # (no check has been kept in state yet)
+        self.paths.remember(updates_checked_at=_time.time() - 300)
+        self.win.show_updates()
+        text = seen[-1][1]
+        self.assertIn("• Arcadia 0.2.0", text)
+        self.assertIn("Checked 5 min ago", text)
+        self.assertLess(text.index("Waiting:"), text.index("Checked 5 min ago"))
+        self.assertLess(text.index("Checked 5 min ago"), text.index("Pick one to update it."))
+        self.paths.remember(updates_checked_at=_time.time() - 90000)
+        self.win.show_updates()
+        self.assertIn("Checked yesterday", seen[-1][1])
+
+    def test_check_again_shows_checking_then_the_answer_and_the_new_time(self):
+        import time as _time
+        from deckhand import updates
+        from deckhand.widgets import Sheet
+        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
+        self.paths.remember(updates_checked_at=_time.time() - 300)
+        seen = []
+
+        def ask(parent, title, text="", b=(), **k):
+            seen.append((title, text))
+            return list(b).index("Check again") if len(seen) == 1 else -1
+
+        Sheet.ask = staticmethod(ask)
+        started, pending = [], {}
+
+        class Pending:
+            def wait(self, *_a, **_k):
+                return True
+
+        worker = Pending()
+        worker.kind = "addon-updates"
+        self.addCleanup(lambda: self.win.workers.discard(worker))
+
+        def check(manual):
+            started.append(("deckhand", manual))
+            pending["thread"] = Pending()
+            self.win.update_check = pending["thread"]
+
+        def check_addons():
+            started.append(("addons", None))
+            self.win.workers.add(worker)
+
+        self.win.check_for_updates = check
+        self.win.check_addon_updates = check_addons
+        self.win.show_updates()
+        self.assertEqual(started, [("deckhand", False), ("addons", None)])
+        self.assertEqual(self.win.toast.text(), "Checking…")
+        self.assertEqual(len(seen), 1)
+        self.assertIn("Checked 5 min ago", seen[0][1])
+        self.pump(10)
+        self.assertEqual(len(seen), 1)  # (still checking: no refreshed sheet yet)
+        # The answer is in: one update is still waiting, and the checked line has the new time.
+        self.win.update_check = None
+        self.win.workers.discard(worker)
+        self.win.got_addon_updates([updates.Found("arcadia", "Arcadia", "0.3.0")])
+        self.wait_for(lambda: len(seen) == 2)
+        self.assertEqual(seen[-1][0], "Updates")
+        self.assertIn("• Arcadia 0.3.0", seen[-1][1])
+        self.assertIn("Checked just now", seen[-1][1])
+        self.assertNotEqual(self.win.toast.text(), "Checking…")
+
+    def test_check_again_with_nothing_waiting_says_up_to_date_with_the_new_time(self):
+        import time as _time
+        from deckhand import updates
+        from deckhand.widgets import Sheet
+        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
+        self.paths.remember(updates_checked_at=_time.time() - 300)
+        seen = []
+
+        def ask(parent, title, text="", b=(), **k):
+            seen.append((title, text))
+            return list(b).index("Check again") if len(seen) == 1 else -1
+
+        Sheet.ask = staticmethod(ask)
+
+        class Pending:
+            def wait(self, *_a, **_k):
+                return True
+
+        pending = Pending()
+        self.win.check_for_updates = lambda manual: setattr(self.win, "update_check", pending)
+        self.win.check_addon_updates = lambda: None
+        self.win.show_updates()
+        self.assertEqual(self.win.toast.text(), "Checking…")
+        self.win.update_check = None
+        self.win.got_addon_updates([])
+        self.wait_for(lambda: len(seen) == 2)
+        self.assertEqual(seen[-1][0], "You're up to date")
+        self.assertIn("Checked just now", seen[-1][1])
+
     def test_nexus_download_add_to_steam_and_uninstall(self):
         self._addons_page()
         self._choose("nexus", 0)  # Download Nexus Launcher

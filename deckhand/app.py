@@ -58,6 +58,7 @@ class MainWindow(QMainWindow):
         self.update_info: updater.Update | None = None
         self.update_dismissed = False
         self.update_check: UpdateCheckThread | None = None
+        self.update_again_timer: QTimer | None = None
         self.update_thread: QThread | None = None  # Deckhand's update, or Arcadia's and Deckhand's together
         self.workers: set[QThread] = set()
 
@@ -1490,14 +1491,61 @@ class MainWindow(QMainWindow):
         out = [("deckhand", f"Deckhand {self.update_info.version}")] if self.update_info is not None else []
         return out + [(f.id, f.text) for f in self.addon_updates.values()]
 
-    def show_updates(self) -> None:
+    def updates_checked_line(self) -> str:
+        """When the update list was last checked, from the time every check keeps in state; "" before any."""
+        try:
+            at = float(self.paths.state().get("updates_checked_at") or 0)
+        except (TypeError, ValueError):
+            return ""
+        return f"Checked {ago(at)}" if at > 0 else ""
+
+    def updates_checking(self) -> bool:
+        return self.update_check is not None or any(getattr(w, "kind", "") == "addon-updates"
+                                                   for w in self.workers)
+
+    def check_updates_again(self) -> None:
+        """Check again in ☰ Menu → Updates: shows "Checking…" until the answer is in, then the list again."""
+        if self.update_again_timer is not None and self.update_again_timer.isActive():
+            return
+        busy = self.flash("Checking…", ms=60_000)
+        self.check_for_updates(manual=False)
+        self.check_addon_updates()
+
+        def checked() -> None:
+            self.toast.dismiss(busy)
+            self.show_updates(after_check=True)
+
+        if not self.updates_checking():
+            checked()
+            return
+        timer = QTimer(self)
+        timer.setInterval(100)
+
+        def poll() -> None:
+            if self.updates_checking():
+                return
+            timer.stop()
+            self.update_again_timer = None
+            checked()
+
+        timer.timeout.connect(poll)
+        self.update_again_timer = timer
+        timer.start()
+
+    def show_updates(self, after_check: bool = False) -> None:
         """Menu → Updates: what has an update, in one place. Deckhand and the add-ons it can update itself (Arcadia,
         Nexus Launcher, GE-Proton) update from here — the one that is waiting, or all of them, one after another —
         and Decky Loader opens Tools, where its Update button is. With nothing waiting, it checks."""
         waiting = self.waiting_updates()
         if not waiting:
-            self.check_for_updates(manual=True)
-            self.check_addon_updates()
+            if after_check:
+                line = self.updates_checked_line()
+                Sheet.ask(self, "You're up to date",
+                          f"Deckhand {__version__} is the latest version." + (f"\n\n{line}" if line else ""),
+                          ("Close",))
+            else:
+                self.check_for_updates(manual=True)
+                self.check_addon_updates()
             return
         ids = [i for i, _text in waiting]
         itself = [i for i in updates.RUN_ORDER if i in ids]
@@ -1510,13 +1558,16 @@ class MainWindow(QMainWindow):
         buttons += [text for _i, text in rest]
         buttons += ["Check again", "Close"]
         names = "\n".join(f"• {text}" for _id, text in waiting)
-        choice = Sheet.ask(self, "Updates", f"Waiting:\n{names}\n\nPick one to update it.", tuple(buttons),
-                           primary=0)
+        text = f"Waiting:\n{names}"
+        line = self.updates_checked_line()
+        if line:
+            text += f"\n\n{line}"
+        text += "\n\nPick one to update it."
+        choice = Sheet.ask(self, "Updates", text, tuple(buttons), primary=0)
         if choice < 0 or choice >= len(buttons) - 1:
             return
         if choice == len(buttons) - 2:  # Check again
-            self.check_for_updates(manual=True)
-            self.check_addon_updates()
+            self.check_updates_again()
         elif itself and choice == 0:
             if itself == ["deckhand"]:
                 self.start_update()
