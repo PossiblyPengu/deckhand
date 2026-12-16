@@ -1456,13 +1456,18 @@ class TestWindow(Env):
                                     runtime_kind="proton" if proton else "", runtime_path="",
                                     kind=kind, installed_at=now - 2 * 3600 - i))
         lib.save(entries)
+        print("DEBUG before show_installed", flush=True)
         self.win.show_installed()
+        print("DEBUG after show_installed", flush=True)
         page = self.win.installed
         rows = {page._name(page.list.item(i)): page.list.item(i).text() for i in range(page.list.count())}
+        print("DEBUG rows", rows, flush=True)
         self.assertIn("Installed 2 h ago  ·  …  ·  GE-Proton9-20  ·  Not in Steam", rows["Cool Game"])
         self.assertIn("Installed 2 h ago  ·  …  ·  Proton 9.0  ·  Not in Steam", rows["Story Game"])
         self.assertEqual(rows["Amazon Luna"], "Amazon Luna\nStreaming service  ·  Added 2 h ago  ·  Not in Steam")
+        print("DEBUG before wait thread", page.thread, flush=True)
         self.wait_for(lambda: page.thread is None)  # (the sizes are in)
+        print("DEBUG after wait thread", flush=True)
         rows = {page._name(page.list.item(i)): page.list.item(i).text() for i in range(page.list.count())}
         self.assertIn("  ·  GE-Proton9-20  ·  Not in Steam", rows["Cool Game"])
         self.assertNotIn("  ·  …  ·  ", rows["Cool Game"])
