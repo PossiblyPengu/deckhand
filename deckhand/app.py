@@ -647,7 +647,11 @@ class MainWindow(QMainWindow):
     def _write_art(self, app: core.App, icon_img: QImage | None) -> None:
         key = artwork.app_art_key(app.id)
         if key:
-            appid = app.steam_appid or (self._arcadia_appid(app) if key == "arcadia" else 0)
+            appid = app.steam_appid
+            if not appid and key == "arcadia":
+                appid = self._arcadia_appid(app)
+            elif not appid and key == "solstice":
+                appid = self._solstice_appid(app)
             app.artwork = self._write_app_art(appid, key) if appid else []
         else:
             artwork.remove_files(app.artwork)
@@ -663,8 +667,8 @@ class MainWindow(QMainWindow):
         return {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
 
     def _write_app_art(self, appid: int, key: str, if_changed: bool = False) -> list[str]:
-        """Write Deckhand's or Arcadia's own art for a shortcut, replacing only images Deckhand wrote before
-        (and that are unchanged since); art the user or SteamGridDB added is left alone.
+        """Write Deckhand's, Arcadia's or Solstice's own art for a shortcut, replacing only images Deckhand wrote
+        before (and that are unchanged since); art the user or SteamGridDB added is left alone.
         `if_changed`: leave images that already match the bundled set alone and only return the rest."""
         if not appid:
             return []
@@ -697,6 +701,22 @@ class MainWindow(QMainWindow):
                     and core.shortcuts_saved_at(roots) < app.steam_requested_at:
                 return app.steam_appid  # (handed to Steam, which hasn't saved its list yet)
         return addons.arcadia_shortcut_of_yours(roots)
+
+    def _solstice_appid(self, app: core.App | None = None) -> int:
+        """The Steam shortcut id of the Solstice on the Deck (Deckhand's or one you made), 0 if not in Steam."""
+        roots = core.steam_roots()
+        entries = core.steam_shortcuts(roots)
+        running = core.steam_is_running()
+        if app is None:
+            app = next((a for a in self.library.load() if a.id == "addon-solstice"), None)
+        if app is not None and app.launcher:
+            found = core.find_shortcut(app.launcher, roots, app.steam_appid, entries)
+            if found:
+                return found
+            if app.steam_added == "requested" and app.steam_appid and running \
+                    and core.shortcuts_saved_at(roots) < app.steam_requested_at:
+                return app.steam_appid  # (handed to Steam, which hasn't saved its list yet)
+        return addons.solstice_shortcut_of_yours(roots)
 
     # ── SteamGridDB ──────────────────────────────────────────────────
 
@@ -882,6 +902,7 @@ class MainWindow(QMainWindow):
             page.status.setText("")
             page.show_progress(None)
             page.installed = None  # re-read: something may have been installed
+            addons.remember_updated(self.paths, svc.id)
             self._write_art(app, artwork.load_icon(app.icon))
             self._say_added(app, "☰ Menu → Game streaming")
             if self.stack.currentWidget() is page:
@@ -1216,6 +1237,7 @@ class MainWindow(QMainWindow):
 
         def finished(left_in_steam: bool) -> None:
             self.toast.dismiss(busy)
+            self.installed.forget_pin(app.id)
             self.installed.sizes.pop(app.id, None)
             msg = f"{app.name} uninstalled"
             if size:
@@ -1234,9 +1256,13 @@ class MainWindow(QMainWindow):
             if left_in_steam:
                 Sheet.ask(self, msg, LEFT_IN_STEAM, ("Close",))
 
-        self.run_worker(run, finished, lambda m: (self.toast.dismiss(busy),
-                                                  Sheet.ask(self, "Couldn't uninstall", m, ("Close",))),
-                        kind="uninstall")
+        def failed(message: str) -> None:
+            self.toast.dismiss(busy)
+            if self.stack.currentWidget() is self.installed:
+                self.installed.refresh_saves(app.id)
+            Sheet.ask(self, "Couldn't uninstall", message, ("Close",))
+
+        self.run_worker(run, finished, failed, kind="uninstall")
 
     def uninstall_flatpak(self, flatpak: str) -> None:
         """Uninstall a Flathub app Deckhand installed for a store or streaming service (and the Deckhand entries
@@ -1362,7 +1388,9 @@ class MainWindow(QMainWindow):
             choices.append((f"Delete all of it ({total(safe + setups)})", "leftovers", safe + setups))
         if older:
             danger.append(len(choices))
-            choices.append((f"Delete older save backups ({core.human_size(older_size)})", "backups", older))
+            n = len(older)
+            choices.append((f"Delete older save backups ({n} {'file' if n == 1 else 'files'} · "
+                             f"{core.human_size(older_size)})", "backups", older))
         choices.append(("Close", "", None))
         choice = Sheet.ask(self, "Free up space", "\n".join(lines), tuple(t for t, _k, _x in choices),
                            primary=len(choices) - 1, danger=tuple(danger))
@@ -1371,8 +1399,14 @@ class MainWindow(QMainWindow):
         how, chosen = choices[choice][1], choices[choice][2]
 
         def done(freed: int) -> None:
-            self.flash(f"Freed {core.human_size(freed)}", ms=5000)
+            if how == "backups":
+                n = sum(1 for p in chosen if not p.exists())
+                self.flash(f"Deleted {n} {'file' if n == 1 else 'files'} — freed {core.human_size(freed)}", ms=5000)
+            else:
+                self.flash(f"Freed {core.human_size(freed)}", ms=5000)
             self.refresh_space()
+            if how == "backups" and self.stack.currentWidget() is self.installed:
+                self.installed.refresh_saves()
 
         def work(_status) -> int:
             if how == "backups":
@@ -1391,6 +1425,8 @@ class MainWindow(QMainWindow):
 
         def finished(archive: Path | None) -> None:
             self.toast.dismiss(busy)
+            if self.stack.currentWidget() is self.installed:
+                self.installed.refresh_saves(app.id)
             if archive is None:
                 self.flash(f"No saves found in {app.name}'s Windows folder", ms=5000)
             else:
@@ -1434,6 +1470,8 @@ class MainWindow(QMainWindow):
                 self.toast.dismiss(shown.pop())
             backed, size = result
             if backed:
+                if self.stack.currentWidget() is self.installed:
+                    self.installed.refresh_saves()
                 self.flash(f"Backed up saves for {backed} program{'s' * (backed != 1)} — {core.human_size(size)}",
                            ms=5000)
             else:
@@ -1463,6 +1501,8 @@ class MainWindow(QMainWindow):
             return
 
         def finished(count: int) -> None:
+            if self.stack.currentWidget() is self.installed:
+                self.installed.refresh_saves(app.id)
             self.flash(f"Restored {count} file{'s' * (count != 1)} — play it from Steam", ms=5000)
             then()
 
@@ -1532,17 +1572,20 @@ class MainWindow(QMainWindow):
         self.update_again_timer = timer
         timer.start()
 
+    def ask_up_to_date(self) -> None:
+        line = self.updates_checked_line()
+        text = f"Deckhand {__version__} is the latest version." + (f"\n\n{line}" if line else "")
+        if Sheet.ask(self, "You're up to date", text, ("Check again", "Close"), primary=1) == 0:
+            self.check_updates_again()
+
     def show_updates(self, after_check: bool = False) -> None:
         """Menu → Updates: what has an update, in one place. Deckhand and the add-ons it can update itself (Arcadia,
-        Nexus Launcher, GE-Proton) update from here — the one that is waiting, or all of them, one after another —
-        and Decky Loader opens Tools, where its Update button is. With nothing waiting, it checks."""
+        Nexus Launcher, Solstice, GE-Proton) update from here — the one that is waiting, or all of them, one after
+        another — and Decky Loader opens Tools, where its Update button is. With nothing waiting, it checks."""
         waiting = self.waiting_updates()
         if not waiting:
             if after_check:
-                line = self.updates_checked_line()
-                Sheet.ask(self, "You're up to date",
-                          f"Deckhand {__version__} is the latest version." + (f"\n\n{line}" if line else ""),
-                          ("Close",))
+                self.ask_up_to_date()
             else:
                 self.check_for_updates(manual=True)
                 self.check_addon_updates()
@@ -1591,7 +1634,7 @@ class MainWindow(QMainWindow):
             Sheet.ask(self, "Couldn't check for updates", "GitHub couldn't be reached. Check that the Deck is "
                       "online and try again.", ("Close",))
         elif manual:
-            Sheet.ask(self, "You're up to date", f"Deckhand {__version__} is the latest version.", ("Close",))
+            self.ask_up_to_date()
 
     def remove_left_shortcuts(self) -> None:
         """Shortcuts left in Steam by uninstalls while it was open go now, if Steam is closed (core.PENDING_REMOVALS)."""
@@ -1633,6 +1676,7 @@ class MainWindow(QMainWindow):
 
     def addon_updated(self, addon_id: str) -> None:
         """An add-on was just updated (or installed fresh): it's no longer waiting."""
+        addons.remember_updated(self.paths, addon_id)
         if self.addon_updates.pop(addon_id, None) is not None:
             updates.forget(self.paths, addon_id)
             self.hub.refresh()
@@ -1664,7 +1708,7 @@ class MainWindow(QMainWindow):
         t.start()
 
     def start_updates(self, parts: list[str]) -> None:
-        """Menu → Updates: update Deckhand and/or the add-ons it updates itself (Arcadia, Nexus Launcher,
+        """Menu → Updates: update Deckhand and/or the add-ons it updates itself (Arcadia, Nexus Launcher, Solstice,
         GE-Proton), one after another on the update page. Deckhand goes last: it restarts once, when they are all
         done."""
         parts = [p for p in updates.RUN_ORDER if p in parts and (p == "deckhand" or p in self.addon_updates)]
@@ -1730,6 +1774,10 @@ class MainWindow(QMainWindow):
                 self.paths.remember(nexus_version=got.version)
                 self.addon_updated("nexus")
                 core.record_download(self.paths, "Nexus Launcher", got.version, got.info)
+            elif part == "solstice":
+                self.paths.remember(solstice_version=got.version)
+                self.addon_updated("solstice")
+                core.record_download(self.paths, "Solstice", got.version, got.info)
             elif part == "ge-proton":
                 self.addon_updated("ge-proton")
                 core.record_download(self.paths, "GE-Proton", got.version, got.info)
@@ -1848,9 +1896,10 @@ class MainWindow(QMainWindow):
                         lambda _m: None, kind="steam")
 
     def refresh_app_art(self) -> None:
-        """Once per Deckhand version, re-apply Deckhand's and Arcadia's own Steam art: make sure Deckhand's
-        shortcut is in Steam again (adding it if it was removed) and refresh Arcadia's if it is installed and in
-        Steam (including a shortcut the user made themselves). Silent when all is already in place."""
+        """Once per Deckhand version, re-apply Deckhand's, Arcadia's and Solstice's own Steam art: make sure
+        Deckhand's shortcut is in Steam again (adding it if it was removed) and refresh Arcadia's or Solstice's if
+        installed and in Steam (including a shortcut the user made themselves). Silent when all is already in
+        place."""
         if self.paths.state().get("app_art_version") == __version__:
             return
         exe = start.self_exe()
@@ -1889,10 +1938,13 @@ class MainWindow(QMainWindow):
         arcadia = self._arcadia_appid()
         if arcadia:
             self._write_app_art(arcadia, "arcadia")
+        solstice = self._solstice_appid()
+        if solstice:
+            self._write_app_art(solstice, "solstice")
         self.paths.remember(app_art_version=__version__)
 
     def _own_app_shortcuts(self) -> list[tuple[str, int]]:
-        """Deckhand's and Arcadia's Steam shortcuts (by their art set), where they have one."""
+        """Deckhand's, Arcadia's and Solstice's Steam shortcuts (by their art set), where they have one."""
         found: list[tuple[str, int]] = []
         exe = start.self_exe()
         if exe is not None:
@@ -1906,11 +1958,14 @@ class MainWindow(QMainWindow):
         arcadia = self._arcadia_appid()
         if arcadia:
             found.append(("arcadia", arcadia))
+        solstice = self._solstice_appid()
+        if solstice:
+            found.append(("solstice", solstice))
         return found
 
     def refresh_app_art_now(self) -> None:
-        """☰ Menu → Refresh app art: write any missing or Deckhand-written images of Deckhand's and
-        Arcadia's own art sets for every Steam user, leaving art the user or SteamGridDB added alone."""
+        """☰ Menu → Refresh app art: write any missing or Deckhand-written images of Deckhand's, Arcadia's and
+        Solstice's own art sets for every Steam user, leaving art the user or SteamGridDB added alone."""
         written: list[str] = []
         for key, appid in self._own_app_shortcuts():
             written += self._write_app_art(appid, key, if_changed=True)
@@ -2002,8 +2057,10 @@ def add_arcadia_cli(out=print) -> int:
     gui = QGuiApplication(sys.argv[:1])  # the artwork is painted
     try:
         out("Downloading Arcadia…")
+        paths = core.Paths.default()
         version = addons.download_arcadia()
-        addons.set_up_arcadia(core.Paths.default())
+        addons.set_up_arcadia(paths)
+        addons.remember_updated(paths, "arcadia")
     except (core.InstallError, OSError) as e:
         out(f"Couldn't set up Arcadia: {e}")
         return 1

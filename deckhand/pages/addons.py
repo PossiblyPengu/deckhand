@@ -1,7 +1,7 @@
 """Tools (the Add-ons section): what helps games run, and Deck tools, installed from their official sources.
 
 The actions for each add-on (install, open, update, add to Steam, uninstall) are AddonActions, which the Games
-section uses too for the add-ons it lists (Arcadia, Nexus Launcher, Lutris: ways to get games)."""
+section uses too for the add-ons it lists (Arcadia, Nexus Launcher, Solstice, Lutris: ways to get games)."""
 from __future__ import annotations
 
 from PyQt6.QtCore import QSize, Qt
@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLay
 
 from .. import addons, artwork, core, proton, streaming
 from ..widgets import Sheet, label
-from .common import (page_header, PAGE_MARGINS, Searchable, LEFT_IN_STEAM, STEAM_STATE, add_heading, keep_row,
+from .common import (page_header, PAGE_MARGINS, Searchable, LEFT_IN_STEAM, STEAM_STATE, add_heading, ago, keep_row,
                      logo_icon, on_choose, set_pill)
 
 
@@ -24,13 +24,17 @@ class AddonActions:
 
     def _addon_item(self, a: addons.Addon) -> QListWidgetItem:
         """Its row: name, what it is, whether it's installed (and in Steam), and an update if one is out."""
-        parts = [a.blurb, addons.status(a, installed=self.installed)]
+        st = addons.status(a, installed=self.installed)
+        parts = [a.blurb, st]
+        if st.startswith("Installed"):
+            ts = addons.updated_at(self.win.paths, a.id)
+            if ts:
+                parts.append(f"Updated {ago(ts)}")
         if a.id in self.apps:
             parts.append(STEAM_STATE[self.steam.get(a.id, "out")])
         parts.append(f"from {a.site}")
         it = QListWidgetItem(logo_icon(a.id, a.name, a.color), f"{a.name}\n" + "  ·  ".join(parts))
         it.setData(Qt.ItemDataRole.UserRole, a.id)
-        st = parts[1]
         update = self.win.addon_updates.get(a.id) if st.startswith("Installed") else None
         if update is not None:
             it.setText(it.text() + f"  ·  {update.text} is out")
@@ -48,6 +52,8 @@ class AddonActions:
             self._arcadia(a)
         elif a.id == "nexus":
             self._nexus(a)
+        elif a.id == "solstice":
+            self._solstice(a)
         elif a.id == "decky":
             self._decky(a)
         elif a.id == "ge-proton":
@@ -67,7 +73,7 @@ class AddonActions:
                     "Then it's in the Desktop Mode app menu.")
             if Sheet.ask(self, f"Install {a.name}?", f"Deckhand installs {a.name} from Flathub, the way Discover does "
                          f"it, so Discover keeps it up to date. {then}", ("Install", "Cancel")) == 0:
-                self._set_up(a, steam)
+                self._set_up(a, steam, new=True)
             return
         app = self.apps.get(a.id)
         in_steam = app is not None and self.steam.get(a.id) in ("in", "sent")
@@ -82,7 +88,7 @@ class AddonActions:
         if 0 <= choice < len(actions) and actions[choice][1] is not None:
             actions[choice][1]()
 
-    def _set_up(self, a: addons.Addon, steam: bool) -> None:
+    def _set_up(self, a: addons.Addon, steam: bool, new: bool = False) -> None:
         """Install from Flathub (if needed), and add to Steam if `steam`."""
         self.status.setText(f"Setting up {a.name}…")
 
@@ -105,6 +111,8 @@ class AddonActions:
                 self.win._say_added(app, a.where)
             else:
                 self.win.flash(f"{a.name} is installed — it's in the Desktop Mode app menu", ms=5000)
+            if new:
+                self.win.addon_updated(a.id)
             self.refresh()
 
         self.win.run_worker(run, finished, self._failed(a.name), status=self.status.setText, kind="addon",
@@ -429,6 +437,107 @@ class AddonActions:
             self.win.flash("Nexus Launcher is opening…")
         except (OSError, core.InstallError) as e:
             Sheet.ask(self, "Nexus Launcher", str(e), ("Close",))
+
+    # ── Solstice (Moonlight + Sunshine in one app for the Deck) ──────
+
+    def _solstice(self, a: addons.Addon) -> None:
+        if addons.solstice_app() is None:
+            if Sheet.ask(self, "Solstice", "Solstice streams your gaming PC's games to the Deck: it drives the official "
+                         "Moonlight and Sunshine engines and brings your library, stream quality presets and a Windows "
+                         "host together in one app. Install Solstice on the PC too (its Windows installer is in the "
+                         "same releases).\n\nDeckhand downloads the newest Solstice from its GitHub releases into your "
+                         "Applications folder, checks it, and adds it to Steam.",
+                         ("Download Solstice", "Cancel")) == 0:
+                self._download_solstice(a)
+            return
+        app = self.apps.get(a.id)
+        in_steam = app is not None and self.steam.get(a.id) in ("in", "sent")
+        yours = not in_steam and bool(addons.solstice_shortcut_of_yours())
+        update = self.win.addon_updates.get(a.id)
+        actions = [("Open Solstice", lambda: self._open_solstice()),
+                   ("Get the newest Solstice", lambda: self._download_solstice(a))]
+        if update is not None:
+            actions = [(f"Update to {update.latest}", lambda: self._download_solstice(a)), actions[0]]
+        if in_steam:
+            actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
+        elif not yours:
+            actions.append(("Add to Steam", lambda: self._set_up_solstice(a)))
+        actions += [("Uninstall", lambda: self._uninstall_solstice(a, yours)), ("Close", None)]
+        where = ("It's in your Steam library." if in_steam else
+                 "It's in your Steam library: you added it yourself, so Deckhand leaves that shortcut alone." if yours
+                 else "It's not in your Steam library yet.")
+        news = f"Solstice {update.latest} is out. " if update is not None else ""
+        choice = Sheet.ask(self, "Solstice", f"{news}Solstice is installed. {where}",
+                           tuple(t for t, _f in actions), primary=len(actions) - 1, danger=(len(actions) - 2,))
+        if 0 <= choice < len(actions) and actions[choice][1] is not None:
+            actions[choice][1]()
+
+    def _download_solstice(self, a: addons.Addon) -> None:
+        self.status.setText("Downloading Solstice…")
+        info: dict = {}  # what was fetched, for the download log
+
+        def run(status):
+            report = getattr(status, "progress", lambda pct: None)
+
+            xfer = core.Transfer("Downloading Solstice…")
+
+            def progress(done: int, total: int) -> None:
+                if total:
+                    status(xfer.text(done, total))
+                    report(done * 100 // total)
+            report(-1)
+            version = addons.download_solstice(progress, info=info)
+            status("Adding Solstice to Steam…")
+            report(-1)
+            return version, addons.set_up_solstice(self.win.paths)
+
+        def finished(result) -> None:
+            version, app = result
+            self.status.setText("")
+            self.show_progress(None)
+            self.win.paths.remember(solstice_version=version)
+            self.win.addon_updated("solstice")
+            core.record_download(self.win.paths, "Solstice", version, info)
+            self.win._write_art(app, artwork.load_icon(app.icon))
+            self.win._say_added(app, addons.addon("solstice").where)
+            self.refresh()
+
+        self.win.run_worker(run, finished, self._failed("Solstice"), status=self.status.setText, kind="addon",
+                            progress=self.show_progress)
+
+    def _set_up_solstice(self, a: addons.Addon) -> None:
+        def finished(app: core.App) -> None:
+            self.win._write_art(app, artwork.load_icon(app.icon))
+            self.win._say_added(app, addons.addon("solstice").where)
+            self.refresh()
+
+        self.win.run_worker(lambda _s: addons.set_up_solstice(self.win.paths), finished,
+                            self._failed("Solstice"), kind="addon")
+
+    def _uninstall_solstice(self, a: addons.Addon, yours: bool = False) -> None:
+        shortcut = (" The Steam shortcut you added yourself stays: remove it in Steam if you like." if yours
+                    else " and its Steam shortcut")
+        what = f"Removes Solstice.{shortcut}" if yours else f"Removes Solstice{shortcut}."
+        if Sheet.ask(self, "Uninstall Solstice?", f"{what} Your saved PCs, settings and presets (in ~/.config/Solstice) "
+                     "stay, in case you install it again.", ("Uninstall", "Keep"),
+                     primary=1, danger=(0,)) != 0:
+            return
+
+        def finished(left_in_steam: bool) -> None:
+            self.win.flash("Solstice uninstalled")
+            self.refresh()
+            if left_in_steam:
+                Sheet.ask(self, "Solstice uninstalled", LEFT_IN_STEAM, ("Close",))
+
+        self.win.run_worker(lambda _s: addons.uninstall_solstice(self.apps.get(a.id), self.win.paths), finished,
+                            self._failed("Solstice"), kind="addon")
+
+    def _open_solstice(self) -> None:
+        try:
+            addons.open_solstice()
+            self.win.flash("Solstice is opening…")
+        except (OSError, core.InstallError) as e:
+            Sheet.ask(self, "Solstice", str(e), ("Close",))
 
     def _decky(self, a: addons.Addon) -> None:
         """Decky's own installer, with its questions asked here, so it works in Game Mode as well as on the desktop."""

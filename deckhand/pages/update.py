@@ -72,8 +72,8 @@ class UpdatePage(Page):
         self._reset(f"Updating to Deckhand {update.version}", update.notes, "Downloading…")
 
     def reset_run(self, parts: dict[str, str], notes: str = "") -> None:
-        """Menu → Updates' run: the parts it updates (Deckhand, Arcadia, Nexus Launcher, GE-Proton), one after the
-        other. `notes`: Deckhand's, when it's one of them."""
+        """Menu → Updates' run: the parts it updates (Deckhand, Arcadia, Nexus Launcher, Solstice, GE-Proton), one
+        after the other. `notes`: Deckhand's, when it's one of them."""
         self.parts = {p: parts[p] for p in updates.SELF_UPDATES if p in parts}
         labels = [updates.label(p, v) for p, v in self.parts.items()]
         first = next(p for p in updates.RUN_ORDER if p in self.parts)

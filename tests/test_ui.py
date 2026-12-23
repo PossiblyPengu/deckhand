@@ -354,11 +354,11 @@ class TestWindow(Env):
         self.assertNotIn(str(grid / "123p.png"), written)
         self.assertEqual(len(written), 3)
 
-    def test_deckhand_and_arcadia_have_their_own_steam_art(self):
+    def test_deckhand_arcadia_and_solstice_have_their_own_steam_art(self):
         from deckhand import artwork
         art = {app: {kind: artwork.render_app(app, kind) for kind in artwork.STEAM_ART}
-               for app in ("deckhand", "arcadia")}
-        for app in ("deckhand", "arcadia"):
+               for app in ("deckhand", "arcadia", "solstice")}
+        for app in ("deckhand", "arcadia", "solstice"):
             for kind, (w, h) in artwork.STEAM_ART.items():
                 img = art[app][kind]
                 self.assertEqual((img.width(), img.height()), (w, h), (app, kind))
@@ -367,16 +367,20 @@ class TestWindow(Env):
             lit = [art[app]["_logo"].pixelColor(x, y).alpha()
                    for x in range(0, 1280, 12) for y in range(0, 400, 6)]
             self.assertTrue(any(a > 0 for a in lit), app)  # (the wordmark is drawn on it)
-        # Deckhand's art is graphite, Arcadia's pastel, and neither is the generic generated capsule.
+        # Deckhand's art is graphite, Arcadia's pastel, Solstice's night blue, and none is the generic capsule.
         deck = art["deckhand"]["p"].pixelColor(8, 8)
         arc = art["arcadia"]["p"].pixelColor(8, 8)
+        sol = art["solstice"]["p"].pixelColor(8, 8)
         self.assertLess(deck.lightness(), 80)
         self.assertGreater(arc.lightness(), 170)
+        self.assertLess(sol.lightness(), 80)
         generic = artwork.render("p", "Deckhand", artwork.logo_image(512)).pixelColor(8, 8)
         self.assertNotEqual(deck, generic)
         self.assertNotEqual(arc, generic)
+        self.assertNotEqual(sol, generic)
+        self.assertNotEqual(sol, deck)
 
-    def test_own_art_is_written_for_deckhand_and_arcadia_only(self):
+    def test_own_art_is_written_for_deckhand_arcadia_and_solstice(self):
         from deckhand import artwork
         grid = self.steam / "userdata/12345/config/grid"
         grid.mkdir(parents=True, exist_ok=True)
@@ -390,10 +394,18 @@ class TestWindow(Env):
         self.win._write_art(app, None)
         for kind in artwork.STEAM_ART:
             self.assertTrue((grid / f"654{kind}.png").is_file(), kind)
+        # Solstice's gets its own set too.
+        sol_app = core.App(id="addon-solstice", name="Solstice", exe="", prefix="", runtime_name="",
+                           runtime_kind="", runtime_path="", kind="addon", steam_appid=656)
+        self.win._write_art(sol_app, None)
+        for kind in artwork.STEAM_ART:
+            self.assertTrue((grid / f"656{kind}.png").is_file(), kind)
         deck = artwork.load_icon(str(grid / "321p.png"))
         arc = artwork.load_icon(str(grid / "654p.png"))
+        sol = artwork.load_icon(str(grid / "656p.png"))
         self.assertLess(deck.pixelColor(8, 8).lightness(), 80)
         self.assertGreater(arc.pixelColor(8, 8).lightness(), 170)
+        self.assertLess(sol.pixelColor(8, 8).lightness(), 80)
         # Art the user added themselves still wins.
         user = grid / "655_hero.jpg"
         user.write_bytes(b"mine")
@@ -407,6 +419,7 @@ class TestWindow(Env):
         other = artwork.load_icon(str(grid / "790p.png")).pixelColor(8, 8)
         self.assertNotEqual(other, deck.pixelColor(8, 8))
         self.assertNotEqual(other, arc.pixelColor(8, 8))
+        self.assertNotEqual(other, sol.pixelColor(8, 8))
 
     def test_deckhand_writes_its_own_art_when_it_adds_itself_to_steam(self):
         from deckhand import artwork
@@ -418,6 +431,25 @@ class TestWindow(Env):
         for kind in artwork.STEAM_ART:
             self.assertTrue((grid / f"123456{kind}.png").is_file(), kind)
         self.assertLess(artwork.load_icon(str(grid / "123456p.png")).pixelColor(8, 8).lightness(), 80)
+
+    def test_solstice_art_is_written_when_it_is_installed(self):
+        from deckhand import addons, artwork
+        apps = self.home / "Applications"
+        apps.mkdir(parents=True, exist_ok=True)
+        (apps / addons.SOLSTICE_APPIMAGE).write_bytes(b"\x7fELF" + b"\0" * 20)
+        app = addons.set_up_solstice(self.paths, roots=[self.steam])
+        self.win._write_art(app, None)
+        grid = self.steam / "userdata/12345/config/grid"
+        for kind in artwork.STEAM_ART:
+            got = artwork.load_icon(str(grid / f"{app.steam_appid}{kind}.png"))
+            want = artwork.render_app("solstice", kind)
+            self.assertEqual(got.pixelColor(8, 8).rgba(), want.pixelColor(8, 8).rgba(), kind)
+        # Refresh app art writes Solstice's images again if they went missing.
+        for kind in artwork.STEAM_ART:
+            (grid / f"{app.steam_appid}{kind}.png").unlink()
+        self.win.refresh_app_art_now()
+        for kind in artwork.STEAM_ART:
+            self.assertTrue((grid / f"{app.steam_appid}{kind}.png").is_file(), kind)
 
     def test_refresh_app_art_adds_deckhand_back_and_applies_it_once_a_version(self):
         from unittest import mock
@@ -1010,6 +1042,40 @@ class TestWindow(Env):
         self.assertEqual([n for n in names if n.endswith(".exe")],
                          ["Big.exe", "Medium.exe", "Small.exe"])
 
+    def test_browse_files_show_when_setup_files_were_downloaded(self):
+        sub = self.downloads / "Some Game"
+        sub.mkdir()
+        now = time.time()
+        old = sub / "Old Setup.exe"
+        old.write_bytes(b"MZ" * 50)
+        os.utime(old, (now - 2 * 86400 - 3600, now - 2 * 86400 - 3600))
+        new = sub / "New Setup.exe"
+        new.write_bytes(b"MZ" * 50)
+        self.win.browse_installers()
+        page = self.win.browser
+        page.show_dir(sub)
+        self.pump()
+
+        def rows():
+            return {page.list.item(i).text().split("     ")[0]: page.list.item(i) for i in range(page.list.count())}
+
+        size = core.human_size(100)
+        self.assertIn(f"Old Setup.exe     {size} · 2 days ago", rows()["Old Setup.exe"].text())
+        self.assertIn(f"New Setup.exe     {size} · today", rows()["New Setup.exe"].text())
+        self.assertIn("2 days ago", rows()["Old Setup.exe"].toolTip())  # (hints at it on a narrow row)
+        self.assertIn("today", rows()["New Setup.exe"].toolTip())
+        page.y()  # newest first: the date stays with its file
+        self.assertIn("· today", rows()["New Setup.exe"].text())
+        self.assertIn("· 2 days ago", rows()["Old Setup.exe"].text())
+        page.y()  # largest first: the date stays with its file too
+        self.assertIn("· today", rows()["New Setup.exe"].text())
+        self.assertIn("· 2 days ago", rows()["Old Setup.exe"].text())
+        # Folders keep their rows as they are.
+        (sub / "Folder").mkdir()
+        page.show_dir(sub)
+        self.assertEqual(rows()["Folder"].text(), "Folder")
+        self.assertEqual(rows()["Folder"].toolTip(), "")
+
     def test_nothing_installed_offers_portable(self):
         os.environ["FAKE_NOTHING"] = "1"
         inst = self.add_installer("PortableTool.exe", 10)
@@ -1254,6 +1320,137 @@ class TestWindow(Env):
             win.close()
             win.deleteLater()
 
+    def test_a_program_can_be_pinned_to_the_top_of_installed_programs(self):
+        from deckhand.widgets import Sheet
+        self._sized_apps(("Cool Game", 10, 1000), ("Arcadia", 20, 3000), ("Nova", 30, 8000),
+                         ("7-Zip", 40, 6000), ("Zeta", 50, 4000))
+        opened = []
+        self.win.edit_text_with_keyboard = lambda field: opened.append(field)  # (no keyboard here)
+        self.win.show_installed()
+        page = self.win.installed
+        self.wait_for(lambda: page.thread is None)  # (the sizes are in)
+
+        def names():
+            return [page.list.item(i).text().split("\n")[0] for i in range(page.list.count())]
+
+        def row(name):
+            return next(page.list.item(i) for i in range(page.list.count())
+                        if page._name(page.list.item(i)) == name)
+
+        self.assertEqual(names(), ["Cool Game", "Arcadia", "Nova", "7-Zip", "Zeta"])  # (newest first)
+        offered, pick = [], {"label": "Pin to top"}
+
+        def ask(parent, title, text="", buttons=(), **k):
+            offered.append((title, tuple(buttons)))
+            return list(buttons).index(pick["label"]) if pick["label"] in buttons else -1
+
+        Sheet.ask = staticmethod(ask)
+        cool, zeta = f"program-{core.slugify('Cool Game')}", f"program-{core.slugify('Zeta')}"
+        # Pinning Zeta moves it to the top, marks its row and remembers its id.
+        page._activate(row("Zeta"))
+        self.wait_for(lambda: page.thread is None)
+        self.assertIn("Pin to top", offered[-1][1])
+        self.assertEqual(self.paths.state().get("installed_pins"), [zeta])
+        self.assertEqual(names(), ["Zeta", "Cool Game", "Arcadia", "Nova", "7-Zip"])
+        self.assertIn("Pinned", row("Zeta").text())
+        self.assertNotIn("Pinned", row("Cool Game").text())
+        # A pinned program's sheet offers Unpin instead.
+        pick["label"] = "Close"
+        page._activate(row("Zeta"))
+        self.assertIn("Unpin", offered[-1][1])
+        self.assertNotIn("Pin to top", offered[-1][1])
+        # Pinned programs come first A to Z, whichever order is chosen: pin Cool Game too.
+        pick["label"] = "Pin to top"
+        page._activate(row("Cool Game"))
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(self.paths.state().get("installed_pins"), [cool, zeta])
+        self.assertEqual(names(), ["Cool Game", "Zeta", "Arcadia", "Nova", "7-Zip"])
+        self.assertIn("Pinned", row("Cool Game").text())
+        self.assertIn("Pinned", row("Zeta").text())
+        page.y()  # A to Z: pinned first, then the rest by name
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(names(), ["Cool Game", "Zeta", "7-Zip", "Arcadia", "Nova"])
+        page.y()  # largest first: pinned first, then the rest by size
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(names(), ["Cool Game", "Zeta", "Nova", "7-Zip", "Arcadia"])
+        # A search still lists the pinned programs first, and the rest in the chosen order.
+        page.x()
+        self.pump()
+        self.assertEqual(opened, [page.search])
+        page.search.setText("a")
+        self.pump()
+        shown = [page._name(page.list.item(i)) for i in range(page.list.count())
+                 if not page.list.item(i).isHidden()]
+        self.assertEqual(shown, ["Cool Game", "Zeta", "Nova", "Arcadia"])  # (7-Zip has no "a")
+        self.assertIn("Pinned", row("Cool Game").text())
+        page.back()  # B closes the search
+        self.pump()
+        self.assertEqual(sum(page.list.item(i).isHidden() for i in range(page.list.count())), 0)
+        page.y()  # and back to newest first
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(names(), ["Cool Game", "Zeta", "Arcadia", "Nova", "7-Zip"])
+        # Unpinning Zeta drops its marker and pin; Cool Game stays pinned.
+        pick["label"] = "Unpin"
+        page._activate(row("Zeta"))
+        self.wait_for(lambda: page.thread is None)
+        self.assertIn("Unpin", offered[-1][1])
+        self.assertEqual(self.paths.state().get("installed_pins"), [cool])
+        self.assertEqual(names(), ["Cool Game", "Arcadia", "Nova", "7-Zip", "Zeta"])
+        self.assertNotIn("Pinned", row("Zeta").text())
+        self.assertIn("Pinned", row("Cool Game").text())
+
+    def test_pinned_programs_stay_pinned_for_the_next_visit(self):
+        from deckhand import app as app_mod
+        self._sized_apps(("Cool Game", 10, 1000), ("Arcadia", 20, 3000), ("Zeta", 30, 2000))
+        self.paths.remember(installed_pins=[f"program-{core.slugify('Zeta')}",
+                                            f"program-{core.slugify('Cool Game')}"])
+        win = app_mod.MainWindow(self.paths, use_nav=False, check_updates=False)
+        try:
+            for timer in win.startup_timers:
+                timer.stop()
+            win.show()
+            win.show_installed()
+            page = win.installed
+            self.wait_for(lambda: page.thread is None)
+            rows = [page.list.item(i) for i in range(page.list.count())]
+            self.assertEqual([it.text().split("\n")[0] for it in rows], ["Cool Game", "Zeta", "Arcadia"])
+            self.assertIn("Pinned", rows[0].text())
+            self.assertIn("Pinned", rows[1].text())
+            self.assertNotIn("Pinned", rows[2].text())
+        finally:
+            win.close()
+            win.deleteLater()
+
+    def test_uninstalling_a_pinned_program_forgets_its_pin(self):
+        from deckhand.widgets import Sheet
+        self._sized_apps(("Cool Game", 10, 1000), ("Arcadia", 20, 3000))
+        self.win.show_installed()
+        page = self.win.installed
+        self.wait_for(lambda: page.thread is None)
+        app_id = f"program-{core.slugify('Cool Game')}"
+
+        def row(name):
+            return next(page.list.item(i) for i in range(page.list.count())
+                        if page._name(page.list.item(i)) == name)
+
+        pick = {"label": "Pin to top"}
+
+        def ask(parent, title, text="", buttons=(), **k):
+            return list(buttons).index(pick["label"]) if pick["label"] in buttons else -1
+
+        Sheet.ask = staticmethod(ask)
+        page._activate(row("Cool Game"))
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(self.paths.state().get("installed_pins"), [app_id])
+        self.assertIn("Pinned", row("Cool Game").text())
+        pick["label"] = "Uninstall"  # the program's sheet, then the uninstall question
+        page._activate(row("Cool Game"))
+        self.wait_for(lambda: core.Library(self.paths).load() == [] and page.list.count() == 1
+                       and page._name(page.list.item(0)) == "Arcadia" and page.thread is None)
+        self.assertNotIn(app_id, page.pins)
+        self.assertEqual(self.paths.state().get("installed_pins"), [])
+        self.assertNotIn("Pinned", page.list.item(0).text())
+
     def test_with_size_chosen_the_sizes_list_largest_first_when_they_come_in(self):
         from deckhand import app as app_mod
         self._sized_apps(("Small", 10, 1000), ("Big", 20, 4000))
@@ -1356,6 +1553,160 @@ class TestWindow(Env):
         page._activate(page.list.item(0))
         self.assertNotIn("Delete installer", " ".join(offered[-1][2]))
 
+    def test_installed_programs_shows_save_backup_count_date_and_size(self):
+        import time as _time
+        from deckhand import saves
+        from deckhand.widgets import Sheet
+        self._protondb_offline()
+        inst = self.add_installer("Cool Game Setup.exe", 10)
+        self.win.start_install(inst)
+        self.wait_for(lambda: self.win.stack.currentWidget() is self.win.done)
+        self.win.show_installed()
+        page = self.win.installed
+        seen = []
+
+        def ask(parent, title, text="", buttons=(), **k):
+            seen.append((title, text, buttons))
+            return -1
+
+        Sheet.ask = staticmethod(ask)
+        page._activate(page.list.item(0))
+        self.assertNotIn("save backup", seen[-1][1])  # (none yet)
+        app = core.Library(self.paths).load()[0]
+        save = Path(app.prefix) / "pfx/drive_c/users/steamuser/Documents/Cool/slot1.sav"
+        save.parent.mkdir(parents=True)
+        save.write_text("level 9")
+        now = _time.time()
+        made = [saves.backup(app, self.paths, now=now - 2 * 86400 - 3600 + i * 60) for i in range(3)]
+        page._activate(page.list.item(0))
+        self.assertIn("3 save backups", seen[-1][1])
+        self.assertIn("newest 2 days ago", seen[-1][1])
+        self.assertIn(core.human_size(core.files_size(made)), seen[-1][1])
+        # Back up saves updates the line straight away (pick it from the sheet).
+        Sheet.ask = staticmethod(lambda parent, title, text="", buttons=(), **k: (
+            seen.append((title, text, buttons)), list(buttons).index("Back up saves"))[1])
+        page._activate(page.list.item(0))
+        self.wait_for(lambda: not self.win.workers)
+        self.assertEqual(len(saves.backups(self.paths, app.name)), 4)
+        Sheet.ask = staticmethod(ask)
+        page._activate(page.list.item(0))
+        self.assertIn("4 save backups", seen[-1][1])
+        # Deleting the older backups updates it too.
+        saves.delete_backups(saves.old_backups(self.paths))
+        page._activate(page.list.item(0))
+        self.assertIn("1 save backup", seen[-1][1])
+
+    def test_installed_programs_rows_show_save_backup_count_date_and_size(self):
+        from deckhand import saves
+        self._sized_apps(("Cool Game", 10, 1000), ("Arcadia", 20, 3000))
+        app = next(a for a in core.Library(self.paths).load() if a.name == "Cool Game")
+        save = Path(app.prefix) / "pfx/drive_c/users/steamuser/Documents/Cool/slot1.sav"
+        save.parent.mkdir(parents=True)
+        save.write_text("level 9")
+        now = time.time()
+        made = [saves.backup(app, self.paths, now=now - 2 * 86400 - 3600 + i * 60) for i in range(3)]
+        self.win.edit_text_with_keyboard = lambda field: None  # (no keyboard here)
+        self.win.show_installed()
+        page = self.win.installed
+        self.wait_for(lambda: page.thread is None)  # (the sizes are in)
+
+        def row(name):
+            return next(page.list.item(i) for i in range(page.list.count())
+                        if page._name(page.list.item(i)) == name)
+
+        line = f"3 save backups  ·  newest 2 days ago  ·  {core.human_size(core.files_size(made))}"
+        lines = row("Cool Game").text().split("\n")
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "Cool Game")
+        self.assertIn("Installed ", lines[1])
+        self.assertEqual(lines[2], line)
+        self.assertEqual(len(row("Arcadia").text().split("\n")), 2)  # (no backups: the row stays as it is)
+        self.assertNotIn("save backup", row("Arcadia").text())
+        # The line stays in every order and while a search filters.
+        page.y()  # A to Z
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(row("Cool Game").text().split("\n")[2], line)
+        page.y()  # largest first
+        self.wait_for(lambda: page.thread is None)
+        self.assertEqual(row("Cool Game").text().split("\n")[2], line)
+        page.x()
+        self.pump()
+        page.search.setText("cool")
+        self.pump()
+        self.assertFalse(row("Cool Game").isHidden())
+        self.assertTrue(row("Arcadia").isHidden())
+        self.assertEqual(row("Cool Game").text().split("\n")[2], line)
+        page.back()
+        self.pump()
+        self.assertEqual(len(row("Arcadia").text().split("\n")), 2)
+
+    def test_save_backup_row_line_follows_back_up_restore_delete_and_uninstall(self):
+        from deckhand import saves
+        from deckhand.widgets import Sheet
+        self._sized_apps(("Cool Game", 10, 1000), ("Arcadia", 20, 3000))
+        app = next(a for a in core.Library(self.paths).load() if a.name == "Cool Game")
+        save = Path(app.prefix) / "pfx/drive_c/users/steamuser/Documents/Cool/slot1.sav"
+        save.parent.mkdir(parents=True)
+        save.write_text("level 9")
+        self.win.show_installed()
+        page = self.win.installed
+        self.wait_for(lambda: page.thread is None)
+
+        def row(name):
+            return next(page.list.item(i) for i in range(page.list.count())
+                        if page._name(page.list.item(i)) == name)
+
+        pick = {"label": "Back up saves"}
+        offered = []
+
+        def ask(parent, title, text="", buttons=(), **k):
+            offered.append((title, tuple(buttons)))
+            if title == f"Restore {app.name}'s saves?":
+                return 0  # the newest backup
+            if title == "Free up space":
+                return list(buttons).index(next(b for b in buttons if "older save backups" in b))
+            return list(buttons).index(pick["label"]) if pick["label"] in buttons else -1
+
+        Sheet.ask = staticmethod(ask)
+        self.assertEqual(len(row("Cool Game").text().split("\n")), 2)  # (no backups yet)
+        # Back up saves updates the row straight away.
+        page._activate(row("Cool Game"))
+        self.wait_for(lambda: "1 save backup" in row("Cool Game").text().split("\n")[-1])
+        self.wait_for(lambda: not self.win.workers)
+        lines = row("Cool Game").text().split("\n")
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[2].startswith("1 save backup  ·  newest just now  ·  "))
+        self.assertEqual(len(saves.backups(self.paths, app.name)), 1)
+        # More backups: Restore saves updates the row straight away too.
+        now = time.time()
+        for i in range(2):
+            saves.backup(app, self.paths, now=now - 2 * 86400 - 3600 + i * 60)
+        save.write_text("changed")
+        pick["label"] = "Restore saves"
+        page._activate(row("Cool Game"))
+        self.assertIn("Restore Cool Game's saves?", [title for title, _b in offered])
+        self.wait_for(lambda: save.read_text() == "level 9" and not self.win.workers)
+        lines = row("Cool Game").text().split("\n")
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[2].startswith("3 save backups  ·  newest just now  ·  "))
+        # Deleting older save backups updates the row straight away.
+        self.win.free_up_space()
+        self.wait_for(lambda: len(row("Cool Game").text().split("\n")) == 3
+                       and row("Cool Game").text().split("\n")[2].startswith("1 save backup  ·  "))
+        self.wait_for(lambda: not self.win.workers)
+        self.assertEqual(len(saves.backups(self.paths, app.name)), 1)
+        # The backup made before uninstalling gets a newer name than the one there already.
+        backup = saves.backups(self.paths, app.name)[0]
+        backup.rename(saves.backup_dir(self.paths, app.name) / "2000-01-01 10.00.00.zip")
+        # Uninstalling with a backup removes the row straight away; the other program stays.
+        pick["label"] = "Back up saves, then uninstall"
+        page._activate(row("Cool Game"))
+        self.wait_for(lambda: page.list.count() == 1 and page._name(page.list.item(0)) == "Arcadia"
+                       and page.thread is None)
+        self.assertNotIn("Cool Game", [page._name(page.list.item(i)) for i in range(page.list.count())])
+        self.assertEqual(len(saves.backups(self.paths, app.name)), 2)
+        self.assertEqual(len(row("Arcadia").text().split("\n")), 2)
+
     def _search_page(self, page, text, shown, hidden):
         """X opens the search on a page with headings: `text` keeps only `shown` and hides `hidden` entries."""
         from PyQt6.QtWidgets import QApplication
@@ -1425,7 +1776,7 @@ class TestWindow(Env):
         # By name only: Lutris, itch, Arcadia and the rest don't say "launcher" in their name.
         shown = ["Heroic Games Launcher", "Prism Launcher", "Nexus Launcher", "Epic Games Launcher",
                  "Rockstar Games Launcher"]
-        self._search_page(page, "launcher", shown, 7)
+        self._search_page(page, "launcher", shown, 8)
 
     def test_game_streaming_can_be_searched(self):
         self.win.show_streaming()
@@ -2888,9 +3239,9 @@ class TestWindow(Env):
         self.assertIn(f"4 backups of 2 programs: {core.human_size(3200)}", text)
         self.assertIn(f"2 backups of 1 program: {core.human_size(2000)}", text)
         self.assertIn("Delete older save backups", buttons[0])
-        self.assertIn(core.human_size(2000), buttons[0])
+        self.assertEqual(buttons[0], f"Delete older save backups (2 files · {core.human_size(2000)})")
         self.assertEqual(buttons[-1], "Close")
-        self.assertEqual(self.win.toast.text(), f"Freed {core.human_size(2000)}")
+        self.assertEqual(self.win.toast.text(), f"Deleted 2 files — freed {core.human_size(2000)}")
         self.assertFalse(old1.exists())
         self.assertFalse(old2.exists())
         self.assertTrue(newest.exists())
@@ -3383,24 +3734,32 @@ class TestWindow(Env):
 
     def _addons_page(self):
         from deckhand import addons
-        from tests.test_addons import ARCADIA_BODY, NEXUS_BODY, FakeResponse, arcadia_release, nexus_fetch
+        from tests.test_addons import (ARCADIA_BODY, NEXUS_BODY, SOLSTICE_BODY, FakeResponse, arcadia_release,
+                                       nexus_fetch, solstice_release)
         self.addons = addons
-        self._orig = (addons.download_arcadia, addons.download_nexus, addons.open_arcadia, addons.open_nexus)
+        self._orig = (addons.download_arcadia, addons.download_nexus, addons.download_solstice, addons.open_arcadia,
+                      addons.open_nexus, addons.open_solstice)
         self.opened = []
-        real_arcadia, real_nexus = addons.download_arcadia, addons.download_nexus
+        real_arcadia, real_nexus, real_solstice = (addons.download_arcadia, addons.download_nexus,
+                                                   addons.download_solstice)
         addons.download_arcadia = lambda progress=lambda d, t: None, **kw: real_arcadia(
             progress, fetch=lambda url: arcadia_release(), opener=lambda url: FakeResponse(ARCADIA_BODY),
             info=kw.get("info"))
         addons.download_nexus = lambda progress=lambda d, t: None, **kw: real_nexus(
             progress, fetch=nexus_fetch(), opener=lambda url: FakeResponse(NEXUS_BODY), info=kw.get("info"),
             note=kw.get("note", lambda s: None))
+        addons.download_solstice = lambda progress=lambda d, t: None, **kw: real_solstice(
+            progress, fetch=lambda url: solstice_release(), opener=lambda url: FakeResponse(SOLSTICE_BODY),
+            info=kw.get("info"))
         addons.open_arcadia = lambda home=None: self.opened.append("arcadia")
         addons.open_nexus = lambda home=None: self.opened.append("nexus")
+        addons.open_solstice = lambda home=None: self.opened.append("solstice")
 
         def restore():
-            addons.download_arcadia, addons.download_nexus, addons.open_arcadia, addons.open_nexus = self._orig
+            (addons.download_arcadia, addons.download_nexus, addons.download_solstice, addons.open_arcadia,
+             addons.open_nexus, addons.open_solstice) = self._orig
         self.addCleanup(restore)
-        self.win.show_stores()  # (Arcadia and Nexus Launcher are ways to get games: listed under Games)
+        self.win.show_stores()  # (Arcadia, Nexus Launcher and Solstice are ways to get games: listed under Games)
         self.page = self.win.stores
 
     def _addon_row(self, addon_id):
@@ -3444,6 +3803,37 @@ class TestWindow(Env):
         text, offered = buttons[0]
         self.assertTrue(text.startswith("Arcadia 0.2.0 is out."))
         self.assertEqual(offered[0], "Update to 0.2.0")
+
+    def test_addons_show_when_they_were_last_updated(self):
+        import time as _time
+        from deckhand import addons
+        self._addons_page()
+        self.assertNotIn("Updated ", self._addon_row("arcadia").text())  # (not set up by Deckhand yet)
+        self._choose("arcadia", 0)  # Download Arcadia
+        self.wait_for(lambda: self.addons.arcadia_app() is not None and not self.win.workers)
+        self.assertGreater(addons.updated_at(self.paths, "arcadia"), 0)
+        self.assertIn("Updated just now", self._addon_row("arcadia").text())
+        addons.remember_updated(self.paths, "arcadia", now=_time.time() - 2 * 86400 - 3600)
+        self.page.refresh()
+        self.assertIn("Updated 2 days ago", self._addon_row("arcadia").text())
+        # Add-ons set up before this was kept show no date until they are updated again.
+        self.paths.remember(addons_updated_at={})
+        self.page.refresh()
+        self.assertNotIn("Updated ", self._addon_row("arcadia").text())
+        # Updating through Deckhand records the time at once.
+        self.win.addon_updated("decky")
+        self.assertGreater(addons.updated_at(self.paths, "decky"), 0)
+
+    def test_streaming_services_show_when_they_were_last_updated(self):
+        import time as _time
+        from deckhand import addons, core
+        lib = core.Library(self.paths)
+        lib.save([core.App(id="stream-xbox-cloud", name="Xbox Cloud Gaming", exe=str(self.tmp / "xbox"),
+                           prefix="", runtime_name="", runtime_kind="", runtime_path="", kind="stream")])
+        addons.remember_updated(self.paths, "xbox-cloud", now=_time.time() - 2 * 86400 - 3600)
+        self._fake_flatpak()
+        page = self._streaming_page()
+        self.assertIn("Updated 2 days ago", page.list.item(self._row(page, "xbox-cloud")).text())
 
     def _sheet_buttons(self, answer):
         """Answer the next sheet with `answer`, recording the buttons each one offered."""
@@ -3533,6 +3923,33 @@ class TestWindow(Env):
         apps.mkdir(parents=True, exist_ok=True)
         appimage = apps / addons.NEXUS_APPIMAGE
         appimage.write_bytes(b"old nexus")
+        return appimage, body
+
+    def _fake_solstice_update(self, version="0.1.7"):
+        """A Solstice AppImage on the Deck and its update, from a faked GitHub release: (its file, new bytes)."""
+        import hashlib
+        import json
+        from deckhand import addons
+        from tests.test_addons import FakeResponse
+        real = addons.download_solstice
+        body = b"\x7fELF" + b"solstice " + version.encode()
+        name = f"Solstice-{version}.AppImage"
+
+        def release(_url):
+            return json.dumps({"tag_name": f"v{version}", "assets": [
+                {"name": name, "browser_download_url": "https://example.invalid/solstice",
+                 "digest": "sha256:" + hashlib.sha256(body).hexdigest()}]}).encode()
+
+        def fake(progress=lambda d, t: None, **kw):
+            return real(progress, fetch=release, opener=lambda _url: FakeResponse(body), info=kw.get("info"),
+                        cancelled=kw.get("cancelled", lambda: False))
+
+        addons.download_solstice = fake
+        self.addCleanup(setattr, addons, "download_solstice", real)
+        apps = self.home / "Applications"
+        apps.mkdir(parents=True, exist_ok=True)
+        appimage = apps / addons.SOLSTICE_APPIMAGE
+        appimage.write_bytes(b"old solstice")
         return appimage, body
 
     def _fake_ge_proton_update(self, version="GE-Proton10-99"):
@@ -3707,6 +4124,27 @@ class TestWindow(Env):
         # Its launcher, menu entry and Steam shortcut, as its own section gives it.
         self.assertTrue((self.paths.launchers / "addon-nexus.sh").is_file())
         self.assertTrue(any(a.id == "addon-nexus" for a in core.Library(self.paths).load()))
+        self.assertEqual(len(core.steam_shortcuts([self.steam])), 1)
+        self.win.updating.restart_btn.click()
+        self.assertIs(self.win.stack.currentWidget(), self.win.home)
+
+    def test_update_solstice_from_menu_updates(self):
+        from deckhand import updates
+        appimage, body = self._fake_solstice_update()
+        self.win.addon_updates = {"solstice": updates.Found("solstice", "Solstice", "0.1.7", "0.1.5")}
+        offered = self._sheet_buttons(0)
+        self.win.show_updates()
+        self.assertEqual(offered[0], ("Update Solstice", "Check again", "Close"))
+        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
+        self.assertEqual(self.win.updating.heading.text(), "Updating to Solstice 0.1.7")
+        self.wait_for(lambda: self.win.updating.finished)
+        self.assertEqual(appimage.read_bytes(), body)  # (checked against its checksum, then swapped in)
+        self.assertEqual(self.win.updating.heading.text(), "Updated to Solstice 0.1.7")
+        self.assertEqual(self.win.updating.status.text(), "✓  Solstice 0.1.7 updated")
+        self.assertEqual(self.win.updating.restart_btn.text(), "Done")
+        self.assertNotIn("solstice", self.win.addon_updates)
+        self.assertTrue((self.paths.launchers / "addon-solstice.sh").is_file())
+        self.assertTrue(any(a.id == "addon-solstice" for a in core.Library(self.paths).load()))
         self.assertEqual(len(core.steam_shortcuts([self.steam])), 1)
         self.win.updating.restart_btn.click()
         self.assertIs(self.win.stack.currentWidget(), self.win.home)
@@ -3926,6 +4364,53 @@ class TestWindow(Env):
         self.assertEqual(seen[-1][0], "You're up to date")
         self.assertIn("Checked just now", seen[-1][1])
 
+    def test_check_again_from_youre_up_to_date(self):
+        import time as _time
+        from deckhand import updater
+        from deckhand.widgets import Sheet
+        self.paths.remember(updates_checked_at=_time.time() - 300)
+        seen = []
+
+        def ask(parent, title, text="", b=(), **k):
+            seen.append((title, text, b))
+            return list(b).index("Check again") if len(seen) == 1 else -1
+
+        Sheet.ask = staticmethod(ask)
+        started = []
+
+        class Pending:
+            def wait(self, *_a, **_k):
+                return True
+
+        worker = Pending()
+        worker.kind = "addon-updates"
+        self.addCleanup(lambda: self.win.workers.discard(worker))
+        self.win.check_for_updates = lambda manual: (started.append(("deckhand", manual)),
+                                                       setattr(self.win, "update_check", Pending()))
+        self.win.check_addon_updates = lambda: (started.append(("addons", None)),
+                                               self.win.workers.add(worker))
+        self.win.on_update_checked(None, True, True)
+        self.assertEqual(seen[0][0], "You're up to date")
+        self.assertEqual(seen[0][2], ("Check again", "Close"))
+        self.assertIn("Checked 5 min ago", seen[0][1])
+        self.assertEqual(started, [("deckhand", False), ("addons", None)])
+        self.assertEqual(self.win.toast.text(), "Checking…")
+        # The answer finds Deckhand 9.0.0 waiting: the refreshed Updates list opens with the new time.
+        self.win.update_check = None
+        self.win.workers.discard(worker)
+        self.win.update_info = updater.Update("9.0.0", "https://example.invalid/deckhand", "")
+        self.win.got_addon_updates([])
+        self.wait_for(lambda: len(seen) == 2)
+        self.assertEqual(seen[-1][0], "Updates")
+        self.assertIn("• Deckhand 9.0.0", seen[-1][1])
+        self.assertIn("Checked just now", seen[-1][1])
+        # An automatic check when Deckhand opens says nothing.
+        seen.clear()
+        self.win.check_for_updates = lambda manual: None
+        self.win.check_addon_updates = lambda: None
+        self.win.on_update_checked(None, False, True)
+        self.assertEqual(seen, [])
+
     def test_nexus_download_add_to_steam_and_uninstall(self):
         self._addons_page()
         self._choose("nexus", 0)  # Download Nexus Launcher
@@ -3947,6 +4432,36 @@ class TestWindow(Env):
         self.page._activate(self._addon_row("nexus"))
         self.assertIn("Add to Steam", offered[0])
         self.wait_for(lambda: self.addons.nexus_app() is None and not self.win.workers)
+
+    def test_solstice_download_open_and_uninstall(self):
+        self._addons_page()
+        self._choose("solstice", 0)  # Download Solstice
+        self.assertEqual(self.asked[-1], "Solstice")
+        self.wait_for(lambda: self.addons.solstice_app() is not None and not self.win.workers)
+        self.assertTrue(any(a.id == "addon-solstice" for a in core.Library(self.paths).load()))
+        self.assertIn("Installed", self._addon_row("solstice").text())
+        from deckhand import artwork
+        app = next(a for a in core.Library(self.paths).load() if a.id == "addon-solstice")
+        grid = self.steam / "userdata/12345/config/grid"
+        for kind in artwork.STEAM_ART:
+            got = artwork.load_icon(str(grid / f"{app.steam_appid}{kind}.png"))
+            want = artwork.render_app("solstice", kind)
+            self.assertEqual(got.pixelColor(8, 8).rgba(), want.pixelColor(8, 8).rgba(), kind)
+        self._choose("solstice", 0)  # Open Solstice
+        self.assertEqual(self.opened, ["solstice"])
+        # Removed from Steam, it offers Add to Steam again; then Uninstall.
+        app = next(a for a in core.Library(self.paths).load() if a.id == "addon-solstice")
+        self.answers = [0]  # Remove
+        self.win.uninstall(app)
+        self.wait_for(lambda: not self.win.workers)
+        self.page.refresh()
+        offered = []
+        from deckhand.widgets import Sheet
+        Sheet.ask = staticmethod(lambda parent, title, text="", b=(), **k: (
+            offered.append(b), list(b).index("Uninstall") if "Uninstall" in b else 0)[-1])
+        self.page._activate(self._addon_row("solstice"))
+        self.assertIn("Add to Steam", offered[0])
+        self.wait_for(lambda: self.addons.solstice_app() is None and not self.win.workers)
 
 
 if __name__ == "__main__":

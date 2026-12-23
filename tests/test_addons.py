@@ -578,3 +578,88 @@ class TestDownloadsAreChecked(Env):
         self.assertIn("checked against sha256 " + "ab" * 32, lines[0])
         self.assertIn("NOT checked against a published checksum", lines[1])
         self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\d \d\d:\d\d  ")
+
+
+SOLSTICE_BODY = b"\x7fELF" + b"\0" * 4000
+
+
+def solstice_release(body: bytes = SOLSTICE_BODY, digest: str | None = None, tag: str = "v0.1.7",
+                     assets: list[dict] | None = None) -> bytes:
+    import hashlib
+    if assets is None:
+        name = f"Solstice-{tag.lstrip('v')}.AppImage"
+        asset: dict = {"name": name, "browser_download_url": f"https://example.invalid/{name}"}
+        if digest != "none":
+            asset["digest"] = digest or "sha256:" + hashlib.sha256(body).hexdigest()
+        assets = [
+            {"name": "Solstice-Setup-0.1.7.exe", "browser_download_url": "https://example.invalid/Setup.exe"},
+            {"name": "latest-linux.yml", "browser_download_url": "https://example.invalid/latest-linux.yml"},
+            asset,
+        ]
+    return json.dumps({"tag_name": tag, "assets": assets}).encode()
+
+
+class TestSolstice(Env):
+    def test_release_picks_the_appimage_and_requires_its_checksum(self):
+        version, url, sha = addons.solstice_release(lambda _u: solstice_release())
+        self.assertEqual((version, url.endswith("Solstice-0.1.7.AppImage"), len(sha)), ("0.1.7", True, 64))
+        with self.assertRaises(core.InstallError) as ctx:
+            addons.solstice_release(lambda _u: solstice_release(digest="none"))
+        self.assertIn("doesn't list a checksum", str(ctx.exception))
+        with self.assertRaises(core.InstallError):
+            addons.solstice_release(lambda _u: solstice_release(assets=[
+                {"name": "Solstice-Setup-0.1.7.exe", "browser_download_url": "https://example.invalid/s"}]))
+
+    def test_downloaded_checked_and_added_to_steam_once(self):
+        a = addons.addon("solstice")
+        self.assertEqual(addons.status(a), "Not installed")
+        info: dict = {}
+        version = addons.download_solstice(fetch=lambda _u: solstice_release(),
+                                           opener=lambda _u: FakeResponse(SOLSTICE_BODY), info=info)
+        self.assertEqual(version, "0.1.7")
+        self.assertEqual((info["algo"], info["verified"], len(info["sha"])), ("sha256", True, 64))
+        appimage = self.home / "Applications" / addons.SOLSTICE_APPIMAGE
+        self.assertEqual(appimage.read_bytes(), SOLSTICE_BODY)
+        self.assertTrue(os.access(appimage, os.X_OK))
+        self.assertEqual(addons.status(a), "Installed")
+        app = addons.set_up_solstice(self.paths, roots=[self.steam])
+        self.assertEqual((app.id, app.kind, app.exe), ("addon-solstice", "addon", str(appimage)))
+        self.assertIn(str(appimage), Path(app.launcher).read_text())
+        self.assertEqual(Path(app.icon).name, "addon-solstice.png")
+        self.assertTrue(core.in_steam(app, [self.steam]))
+        addons.set_up_solstice(self.paths, roots=[self.steam])
+        self.assertEqual(len(core.steam_shortcuts([self.steam])), 1)
+        self.assertFalse(addons.uninstall_solstice(app, self.paths, roots=[self.steam]))
+        self.assertFalse(appimage.exists())
+        self.assertEqual(core.steam_shortcuts([self.steam]), [])
+        self.assertEqual(addons.status(a), "Not installed")
+
+    def test_a_wrong_checksum_leaves_nothing(self):
+        with self.assertRaises(core.InstallError):
+            addons.download_solstice(fetch=lambda _u: solstice_release(digest="sha256:" + "0" * 64),
+                                     opener=lambda _u: FakeResponse(SOLSTICE_BODY))
+        self.assertEqual(list((self.home / "Applications").iterdir()), [])
+
+    def test_a_solstice_already_in_steam_gets_no_second_shortcut(self):
+        apps = self.home / "Applications"
+        apps.mkdir()
+        mine = apps / "Solstice-0.1.5.AppImage"
+        mine.write_bytes(SOLSTICE_BODY)
+        self.assertEqual(addons.solstice_app(), mine)
+        appid, _how = core.add_shortcut("Solstice", str(mine), str(apps), roots=[self.steam], running=False)
+        app = addons.set_up_solstice(self.paths, roots=[self.steam])
+        self.assertEqual(addons.solstice_shortcut_of_yours([self.steam]), appid)
+        self.assertEqual(app.steam_appid, 0)
+        self.assertEqual(len(core.steam_shortcuts([self.steam])), 1)
+        addons.uninstall_solstice(app, self.paths, roots=[self.steam])
+        self.assertFalse(mine.exists())
+        self.assertEqual([core._entry_appid(e) for _c, e in core.steam_shortcuts([self.steam])], [appid])
+
+    def test_a_download_updates_the_copy_that_is_there(self):
+        apps = self.home / "Applications"
+        apps.mkdir()
+        mine = apps / "Solstice-0.1.5.AppImage"
+        mine.write_bytes(b"\x7fELFold")
+        addons.download_solstice(fetch=lambda _u: solstice_release(), opener=lambda _u: FakeResponse(SOLSTICE_BODY))
+        self.assertEqual(mine.read_bytes(), SOLSTICE_BODY)
+        self.assertFalse((apps / addons.SOLSTICE_APPIMAGE).exists())

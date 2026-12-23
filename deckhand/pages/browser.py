@@ -1,6 +1,7 @@
 """A controller-friendly file browser (the desktop file dialog is awkward with a gamepad)."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -9,7 +10,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QVBoxLayo
 
 from .. import core
 from ..widgets import ElideLabel, button, label
-from .common import PAGE_MARGINS, Searchable, glyph_icon, on_choose
+from .common import PAGE_MARGINS, Searchable, ago, glyph_icon, on_choose
 
 ORDERS = ("name", "newest", "size")  # Y cycles how Browse files lists folders and files
 ORDER_LABEL = {"name": "A to Z", "newest": "Newest first", "size": "Largest first"}
@@ -83,6 +84,7 @@ class BrowserPage(Searchable):
         files = [e for e in entries if e.is_file() and e.name.lower().endswith(self.suffixes)]
         bins = [e for e in entries if e.name.lower().endswith(".bin")]
         sizes = {f: core.files_size(core.installer_files(f, bins)) for f in files}
+        whens = {f: self._downloaded(f) for f in files}
         files = self._ordered(files, sizes)
         self.order_line.setText(ORDER_LABEL[self.order])
         for d in dirs:
@@ -91,8 +93,10 @@ class BrowserPage(Searchable):
             self.list.addItem(it)
         for f in files:
             size = core.human_size(sizes[f])
-            it = QListWidgetItem(self.icon_file, f"{f.name}     {size}")
+            when = whens[f]
+            it = QListWidgetItem(self.icon_file, f"{f.name}     {size} · {when}")
             it.setData(Qt.ItemDataRole.UserRole, str(f))
+            it.setToolTip(f"{f.name}  ·  Downloaded {when}")
             self.list.addItem(it)
         if not dirs and not files:
             it = QListWidgetItem("Nothing to pick in this folder")
@@ -102,6 +106,16 @@ class BrowserPage(Searchable):
         self.list.setCurrentRow(1 if self.has_up and (dirs or files) else 0)
         self._apply_search()
         self.list.setFocus()
+
+    def _downloaded(self, path: Path) -> str:
+        """When a setup file was downloaded: "today" for one from today, else how long ago."""
+        try:
+            when = path.stat().st_mtime
+        except OSError:
+            return "today"
+        if time.localtime(when)[:3] == time.localtime()[:3]:
+            return "today"
+        return ago(when)
 
     def _ordered(self, files: list[Path], sizes: dict[Path, int]) -> list[Path]:
         """The files in the chosen order: A to Z, newest first or largest first (folders stay A to Z above)."""

@@ -4,9 +4,9 @@ from __future__ import annotations
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
 
-from .. import betterxcloud, core, streaming
+from .. import addons, betterxcloud, core, streaming
 from ..widgets import Sheet, label
-from .common import page_header, PAGE_MARGINS, Searchable, STEAM_STATE, logo_icon, on_choose, set_pill
+from .common import page_header, PAGE_MARGINS, Searchable, STEAM_STATE, ago, logo_icon, on_choose, set_pill
 
 
 class StreamingPage(Searchable):
@@ -84,6 +84,10 @@ class StreamingPage(Searchable):
         else:
             steam = "Not added yet"
         parts = [svc.blurb, steam]
+        if app is not None:
+            ts = addons.updated_at(self.win.paths, svc.id)
+            if ts:
+                parts.append(f"Updated {ago(ts)}")
         bx = bool(app and streaming.BETTER_XCLOUD in app.options)
         if self.installed is not None:
             uses = streaming.uses(svc, self.installed, bx)

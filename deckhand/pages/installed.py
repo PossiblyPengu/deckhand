@@ -17,6 +17,7 @@ from .threads import SizesThread
 ORDERS = ("newest", "name", "size")  # Y cycles the order Installed programs is listed in
 ORDER_LABEL = {"newest": "Newest first", "name": "A to Z", "size": "Largest first"}
 SUBTITLE = "Pick one to fix it, back up its saves, uninstall it or add it back to Steam."
+PINS = "installed_pins"  # ids of programs pinned to the top of the list
 
 
 class InstalledPage(Page):
@@ -29,6 +30,7 @@ class InstalledPage(Page):
         self.order = self.win.paths.state().get("installed_order")
         if self.order not in ORDERS:
             self.order = ORDERS[0]  # (newest first, unless another order was chosen before)
+        self.pins = self._state_pins()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(*PAGE_MARGINS)
         lay.setSpacing(12)
@@ -145,14 +147,28 @@ class InstalledPage(Page):
         self._update_subtitle()
         t.deleteLater()
 
+    def _state_pins(self) -> set[str]:
+        for key in (PINS, "pinned_programs", "pinned"):
+            raw = self.win.paths.state().get(key)
+            if isinstance(raw, list):
+                return {str(p) for p in raw if isinstance(p, str)}
+        return set()
+
+    def _is_pinned(self, it: QListWidgetItem) -> bool:
+        key = it.data(Qt.ItemDataRole.UserRole)
+        app = self.apps.get(key)
+        return key in self.pins and app is not None and app.kind == "program"
+
     def _ordered(self, rows: list[QListWidgetItem]) -> list[QListWidgetItem]:
-        """The rows in the chosen order: by name (A to Z, digits first) or size (largest first, the rest last)."""
+        """Pinned programs first A to Z, then the rest in the chosen order (name or size)."""
+        pinned = sorted((it for it in rows if self._is_pinned(it)), key=lambda it: self._name(it).casefold())
+        rows = [it for it in rows if not self._is_pinned(it)]
         if self.order == "name":
-            return sorted(rows, key=lambda it: self._name(it).casefold())
+            return pinned + sorted(rows, key=lambda it: self._name(it).casefold())
         if self.order == "size":
-            return sorted(rows, key=lambda it: (it.data(Qt.ItemDataRole.UserRole) not in self.sizes,
-                                                -self.sizes.get(it.data(Qt.ItemDataRole.UserRole), 0)))
-        return rows  # (newest first: as they were built)
+            return pinned + sorted(rows, key=lambda it: (it.data(Qt.ItemDataRole.UserRole) not in self.sizes,
+                                                         -self.sizes.get(it.data(Qt.ItemDataRole.UserRole), 0)))
+        return pinned + rows  # (newest first: as they were built)
 
     def _resort(self) -> None:
         """List the rows in the chosen order again, the picked entry staying picked."""
@@ -165,13 +181,54 @@ class InstalledPage(Page):
             select_row(self.list, picked)
         self._apply_search()
 
-    def _text(self, app: core.App) -> str:
+    def _text(self, app: core.App, backups: list[Path] | None = None) -> str:
         where = STEAM_STATE[self.steam.get(app.id, "out")]
         if app.kind != "program":
             return f"{app.name}\n{KIND_LABEL[app.kind]}  ·  Added {ago(app.installed_at)}  ·  {where}"
         size = core.human_size(self.sizes[app.id]) if app.id in self.sizes else "…"
         proton = app.runtime_name or "Proton"
-        return f"{app.name}\nInstalled {ago(app.installed_at)}  ·  {size}  ·  {proton}  ·  {where}"
+        pin = "Pinned  ·  " if app.id in self.pins else ""
+        text = f"{app.name}\n{pin}Installed {ago(app.installed_at)}  ·  {size}  ·  {proton}  ·  {where}"
+        if backups is None:
+            backups = saves.backups(self.win.paths, app.name)
+        line = self._saves_line(backups)
+        return text + (f"\n{line}" if line else "")
+
+    @staticmethod
+    def _saves_line(backups: list[Path]) -> str:
+        """A program's save backups on one line (count, newest and room they take), or "" with none."""
+        if not backups:
+            return ""
+        n = len(backups)
+        return (f"{n} save backup{'s' if n != 1 else ''}  ·  newest {ago(saves.created(backups[0]))}  ·  "
+                f"{core.human_size(core.files_size(backups))}")
+
+    def refresh_saves(self, app_id: str | None = None) -> None:
+        """The save backups line on the rows after a backup changed (one program, or every program)."""
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            key = it.data(Qt.ItemDataRole.UserRole)
+            if app_id is not None and key != app_id:
+                continue
+            app = self.apps.get(key)
+            if app is not None and app.kind == "program":
+                it.setText(self._text(app))
+
+    def _toggle_pin(self, app: core.App) -> None:
+        if app.id in self.pins:
+            self.pins.discard(app.id)
+            self.win.flash(f"{app.name} unpinned")
+        else:
+            self.pins.add(app.id)
+            self.win.flash(f"{app.name} pinned to the top")
+        self.win.paths.remember(**{PINS: sorted(self.pins)})
+        self.refresh()
+
+    def forget_pin(self, app_id: str) -> None:
+        """An uninstalled program's pin goes too."""
+        if app_id in self.pins:
+            self.pins.discard(app_id)
+            self.win.paths.remember(**{PINS: sorted(self.pins)})
 
     def _leftover_text(self, key: str) -> str:
         d = self.leftovers[key]
@@ -266,16 +323,22 @@ class InstalledPage(Page):
             actions.append(("Add to Steam", lambda: self.win.add_to_steam(app)))
         uninstall = len(actions)
         if app.kind == "program":
+            backups = saves.backups(self.win.paths, app.name)
+            item.setText(self._text(app, backups))  # (the row's save backups line is up to date)
+            line = self._saves_line(backups)
+            if line:
+                text += f"\n\n{line}"
             actions += [("Uninstall", lambda: self.win.uninstall(app, self.sizes.get(app.id))),
                         ("Fix it: install what it's missing", lambda: self._fix(app)),
                         *([("Proton version", lambda: self._choose_proton(app))] if app.runtime_kind == "proton" else []),
                         ("Back up saves", lambda: self.win.back_up_saves(app))]
-            if saves.backups(self.win.paths, app.name):
+            if backups:
                 actions.append(("Restore saves", lambda: self.win.restore_saves(app)))
             files = self._installer_files(app)
             if files:
                 actions.append((f"Delete installer  ({core.human_size(core.files_size(files))})",
                                 lambda: self._delete_installer(app)))
+            actions.append(("Unpin" if app.id in self.pins else "Pin to top", lambda: self._toggle_pin(app)))
         else:
             actions.append(("Remove", lambda: self.win.uninstall(app)))
         actions.append(("Close", None))

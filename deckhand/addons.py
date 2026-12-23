@@ -35,6 +35,8 @@ NEXUS_RELEASES_API = "https://api.github.com/repos/domsvoboda/nexus-launcher/rel
 # Its release files have been named both ways (the project is renaming from Xodus Nexus to Nexus Launcher), newest first.
 NEXUS_FAMILIES = ("Nexus-Launcher-", "Xodus-Nexus-")
 NEXUS_APPIMAGE = "Nexus-Launcher.AppImage"  # what the project's own installer calls it too
+SOLSTICE_RELEASE_API = "https://api.github.com/repos/PossiblyPengu/Solstice/releases/latest"
+SOLSTICE_APPIMAGE = "Solstice.AppImage"  # the name Deckhand keeps its copy under
 
 
 @dataclass(frozen=True)
@@ -65,11 +67,12 @@ class Addon:
 
 # The two sections that list add-ons, and how each groups them under headings (ids of add-ons and stores, in order).
 SECTION_TITLES = {"stores": "Games", "addons": "Tools"}
-GAME_ADDONS = ("arcadia", "nexus", "lutris")  # ways to get games: listed under Games, with the stores
+GAME_ADDONS = ("arcadia", "nexus", "solstice", "lutris")  # ways to get games: listed under Games, with the stores
 GAMES_LAYOUT = (
     ("Retro games", ("addon:arcadia",)),
     ("Game launchers", ("store:heroic", "addon:lutris", "store:itch", "store:prism")),
     ("Xbox PC games", ("addon:nexus",)),
+    ("PC streaming", ("addon:solstice",)),
     ("Windows stores", ("store:battlenet", "store:ea", "store:ubisoft", "store:epic", "store:amazon", "store:rockstar")),
 )
 TOOLS_LAYOUT = (
@@ -83,6 +86,8 @@ ADDONS = (
           "GitHub", "#cdbdf0"),
     Addon("nexus", "Nexus Launcher",
           "Your Xbox and Game Pass PC games, built on Xodus. New and experimental", "GitHub", "#107c10"),
+    Addon("solstice", "Solstice",
+          "Stream your PC's games with Moonlight and Sunshine in one app", "GitHub", "#e0a52e"),
     Addon("decky", "Decky Loader", "Plugins for the Quick Access menu", "decky.xyz", "#6b35c8"),
     Addon("ge-proton", "GE-Proton", "Proton with extra fixes: more games and installers work", "GitHub", "#c0392b"),
     Addon("protonup-qt", "ProtonUp-Qt", "Install and manage Proton versions for Steam and Heroic", "Flathub",
@@ -104,6 +109,31 @@ ADDONS = (
 
 def addon(addon_id: str) -> Addon | None:
     return next((a for a in ADDONS if a.id == addon_id), None)
+
+
+UPDATED_AT = "addons_updated_at"  # add-on id (or streaming service id) → when Deckhand last downloaded or updated it
+
+
+def remember_updated(paths: core.Paths, addon_id: str, now: float | None = None) -> None:
+    """Keep when Deckhand last downloaded or updated an add-on (or streaming service), for its row."""
+    raw = paths.state().get(UPDATED_AT)
+    times = dict(raw) if isinstance(raw, dict) else {}
+    times[addon_id] = time.time() if now is None else now
+    paths.remember(**{UPDATED_AT: times})
+
+
+def updated_at(paths: core.Paths, addon_id: str) -> float:
+    """When Deckhand last downloaded or updated an add-on (0 if it hasn't since this was kept)."""
+    for key in (UPDATED_AT, "addon_updated_at"):
+        raw = paths.state().get(key)
+        if isinstance(raw, dict):
+            try:
+                ts = float(raw.get(addon_id) or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            if ts > 0:
+                return ts
+    return 0.0
 
 
 # ── What's installed ─────────────────────────────────────────────────────────
@@ -183,6 +213,8 @@ def status(a: Addon, home: Path | None = None, installed: set[str] | None = None
         return "…" if installed is None else "Installed" if a.app in installed else "Not installed"
     if a.id == "nexus":
         return "Installed" if nexus_app(home) else "Not installed"
+    if a.id == "solstice":
+        return "Installed" if solstice_app(home) else "Not installed"
     if a.id == "ge-proton":
         from . import proton
 
@@ -653,5 +685,140 @@ def open_nexus(home: Path | None = None) -> None:
     app = nexus_app(home)
     if app is None:
         raise core.InstallError("Nexus Launcher isn't downloaded yet.")
+    subprocess.Popen([str(app)], env=core.clean_env(), start_new_session=True, cwd=str(app.parent),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+# ── Solstice (Moonlight + Sunshine in one app for the Deck) ─────────────────
+
+
+def solstice_apps(home: Path | None = None) -> list[Path]:
+    """Every Solstice AppImage in ~/Applications: the name Deckhand installs first, then any other Solstice*.AppImage."""
+    apps = (home or Path.home()) / "Applications"
+    try:
+        found = sorted(p for p in apps.iterdir() if p.is_file() and p.name.lower().startswith("solstice")
+                       and p.name.lower().endswith(".appimage"))
+    except OSError:
+        return []
+    return sorted(found, key=lambda p: p.name != SOLSTICE_APPIMAGE)
+
+
+def solstice_app(home: Path | None = None) -> Path | None:
+    """The Solstice AppImage Deckhand opens and updates (see solstice_apps)."""
+    found = solstice_apps(home)
+    return found[0] if found else None
+
+
+def solstice_shortcut_of_yours(roots=None, home: Path | None = None) -> int:
+    """The appid of a Steam shortcut you made yourself that runs a Solstice AppImage directly (0 if none).
+    Deckhand's own shortcut runs its launcher instead, so it never counts; and Deckhand never removes this one."""
+    for appimage in solstice_apps(home):
+        appid = core.find_shortcut(str(appimage), roots)
+        if appid:
+            return appid
+    return 0
+
+
+def solstice_asset(assets: list[dict]) -> dict | None:
+    """The Linux AppImage among a Solstice release's files (Solstice-<version>.AppImage)."""
+    for a in assets:
+        if not isinstance(a, dict) or not a.get("browser_download_url"):
+            continue
+        name = str(a.get("name", "")).lower()
+        if name == "solstice.appimage" or (name.startswith("solstice-") and name.endswith(".appimage")):
+            return a
+    return None
+
+
+def solstice_release(fetch: Callable[[str], bytes] | None = None) -> tuple[str, str, str]:
+    """(version, AppImage URL, sha256 or "") of Solstice's latest release. GitHub lists each file's sha256, and it
+    is required: nothing is downloaded without one."""
+    data = json.loads((fetch or (lambda url: updater.fetch(url, timeout=30)))(SOLSTICE_RELEASE_API))
+    if not isinstance(data, dict):
+        data = {}
+    asset = solstice_asset(data.get("assets") or [])
+    if not asset:
+        raise core.InstallError("Couldn't find Solstice's AppImage in its latest release. Try again later.")
+    digest = str(asset.get("digest") or "")
+    sha = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise core.InstallError("Solstice's release doesn't list a checksum for its download, so nothing was "
+                                "downloaded. Try again later.")
+    return str(data.get("tag_name", "")).lstrip("v"), str(asset["browser_download_url"]), sha
+
+
+def download_solstice(progress: Callable[[int, int], None] = lambda done, total: None,
+                      fetch: Callable[[str], bytes] | None = None, opener=None, home: Path | None = None,
+                      info: dict | None = None, cancelled: Callable[[], bool] = lambda: False) -> str:
+    """Download Solstice's latest AppImage into ~/Applications (over the one there, once it's whole and checked
+    against the SHA-256 GitHub lists for it). Returns its version. `info` is filled with what was fetched
+    ({"url", "sha", "algo", "verified"}) for the download log."""
+    version, url, sha = solstice_release(fetch)
+    if info is not None:
+        info.update(url=url, sha=sha, algo="sha256", verified=True)
+    dest = solstice_app(home) or (home or Path.home()) / "Applications" / SOLSTICE_APPIMAGE
+
+    def check(head: bytes) -> None:
+        if not head.startswith(b"\x7fELF"):
+            raise core.InstallError("The Solstice download was damaged. Try again.")
+
+    digest = hashlib.sha256()
+    new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check,
+                              cancelled=cancelled)
+    if sha and digest.hexdigest() != sha:
+        new.unlink(missing_ok=True)
+        raise core.InstallError("The Solstice download didn't match its checksum. Try again.")
+    new.chmod(0o755)
+    os.replace(new, dest)
+    return version
+
+
+def solstice_launcher(paths: core.Paths, appimage: Path) -> Path:
+    paths.launchers.mkdir(parents=True, exist_ok=True)
+    script = paths.launchers / "addon-solstice.sh"
+    log = paths.logs / "addon-solstice-launch.log"
+    q = shlex.quote
+    script.write_text("\n".join(["#!/bin/bash", "# Deckhand: Solstice",
+                                 f"{{ mkdir -p {q(str(log.parent))} && exec >{q(str(log))} 2>&1; }} || true",
+                                 f'exec {q(str(appimage))} "$@"']) + "\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def set_up_solstice(paths: core.Paths, roots=None, steam: bool = True) -> core.App:
+    """Solstice's launcher, menu entry and (if `steam`) Steam shortcut, once: one you made yourself counts."""
+    appimage = solstice_app()
+    if appimage is None:
+        raise core.InstallError("Solstice isn't downloaded yet.")
+    library = core.Library(paths)
+    app = next((a for a in library.load() if a.id == "addon-solstice"), None) or core.App(
+        id="addon-solstice", name="Solstice", exe="", prefix="", runtime_name="", runtime_kind="", runtime_path="",
+        kind="addon")
+    app.exe = str(appimage)
+    app.launcher = str(solstice_launcher(paths, appimage))
+    app.installed_at = time.time()
+    core.use_logo(app, paths, "solstice")
+    core.write_desktop_entry(app)
+    if steam and not solstice_shortcut_of_yours(roots) and core.steam_state(app, roots) != "sent":
+        core.add_to_steam(app, roots)
+    library.upsert(app)
+    return app
+
+
+def uninstall_solstice(app: core.App | None, paths: core.Paths, roots=None, home: Path | None = None) -> bool:
+    """Deckhand's shortcut, launcher and menu entry go, and the AppImage in ~/Applications. Solstice's saved PCs,
+    settings and presets stay, in case you install it again. True if the shortcut was left for you to remove in
+    Steam."""
+    left = core.uninstall(app, paths, roots=roots) if app is not None else False
+    for appimage in solstice_apps(home):
+        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
+            f.unlink(missing_ok=True)
+    return left
+
+
+def open_solstice(home: Path | None = None) -> None:
+    app = solstice_app(home)
+    if app is None:
+        raise core.InstallError("Solstice isn't downloaded yet.")
     subprocess.Popen([str(app)], env=core.clean_env(), start_new_session=True, cwd=str(app.parent),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)

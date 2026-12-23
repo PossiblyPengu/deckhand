@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import math
 import zlib
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
-from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath,
+from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
                          QRadialGradient)
 
 from . import core, theme
@@ -163,7 +164,7 @@ def write_steam_artwork(appid: int, name: str, icon: QImage | None, grid_dirs: l
                         replace: set[str] | None = None, if_changed: bool = False) -> list[str]:
     """Save artwork for a shortcut in every Steam user's grid folder. Returns the files written.
     `downloaded`: image files to use instead of drawing (by kind, e.g. from SteamGridDB).
-    `app_art`: "deckhand" or "arcadia" to use that app's own art set for all four kinds.
+    `app_art`: "deckhand", "arcadia" or "solstice" to use that app's own art set for all four kinds.
     `replace`: images Deckhand wrote before and may replace; any other existing image wins.
     `if_changed`: leave images that already show what would be written (only the rest are written)."""
     written: list[str] = []
@@ -274,20 +275,54 @@ def logo_image(size: int = 256, background: bool = True) -> QImage:
     return img
 
 
-# ── Deckhand's and Arcadia's own Steam artwork ───────────────────────────────
+# ── Deckhand's, Arcadia's and Solstice's own Steam artwork ──────────────────
 #
-# The two suite apps get a full art set in their own look, painted from the same shapes as their marks: Deckhand's
+# The three suite apps get a full art set in their own look, painted from the same shapes as their marks: Deckhand's
 # graphite tile with the warm-white "d.", coral full stop and Fraunces wordmark; Arcadia's lilac, deep ink "a." and
-# pink full stop. Every other shortcut keeps the generated art from render().
+# pink full stop; Solstice's night-blue sky with its gold sun half, silver crescent moon and Fraunces wordmark. Every
+# other shortcut keeps the generated art from render().
 
-APP_ART_BG = {"deckhand": ("#23252b", "#0d0e11"), "arcadia": ("#d9cdf7", "#c0aeee")}
+APP_ART_BG = {"deckhand": ("#23252b", "#0d0e11"), "arcadia": ("#d9cdf7", "#c0aeee"),
+              "solstice": ("#152552", "#070f2b")}
 ARCADIA_INK, ARCADIA_DOT = "#2b2238", "#f08fae"
-APP_ART_IDS = {"deckhand": "deckhand", "addon-arcadia": "arcadia"}
+SOLSTICE_SUN, SOLSTICE_MOON, SOLSTICE_INK = "#f2b33d", "#cfd9ea", "#f3f6fc"
+APP_ART_IDS = {"deckhand": "deckhand", "addon-arcadia": "arcadia", "addon-solstice": "solstice"}
 
 
 def app_art_key(app_id: str) -> str:
-    """Which own Steam art set one of Deckhand's apps uses ("deckhand", "arcadia"), or "" for any other shortcut."""
+    """Which own Steam art set one of Deckhand's apps uses ("deckhand", "arcadia", "solstice"), or "" for any other
+    shortcut."""
     return APP_ART_IDS.get(app_id, "")
+
+
+def draw_solstice_mark(p: QPainter, r: QRectF) -> None:
+    """Solstice's mark: a disc split into a gold sun (the left half, with short rays) and a silver crescent moon
+    (the right)."""
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    s = min(r.width(), r.height())
+    x0, y0 = r.x() + (r.width() - s) / 2, r.y() + (r.height() - s) / 2
+    u = s / 100
+    cx, cy, radius = x0 + 54 * u, y0 + 50 * u, 24 * u
+    disc = QPainterPath()
+    disc.addEllipse(QPointF(cx, cy), radius, radius)
+    left = QPainterPath()
+    left.addRect(QRectF(cx - radius - u, cy - radius - u, radius + u, 2 * radius + 2 * u))
+    p.fillPath(disc.intersected(left), QColor(SOLSTICE_SUN))
+    pen = QPen(QColor(SOLSTICE_SUN), 7 * u)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    for angle in (125, 152, 180, 208, 235):
+        rad = math.radians(angle)
+        x1, y1 = cx + math.cos(rad) * (radius + 8 * u), cy - math.sin(rad) * (radius + 8 * u)
+        x2, y2 = cx + math.cos(rad) * (radius + 18 * u), cy - math.sin(rad) * (radius + 18 * u)
+        p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+    right = QPainterPath()
+    right.addRect(QRectF(cx, cy - radius - u, radius + u, 2 * radius + 2 * u))
+    cut = QPainterPath()
+    cut.addEllipse(QPointF(cx - 0.55 * radius, cy), radius, radius)
+    p.fillPath(disc.intersected(right).subtracted(cut), QColor(SOLSTICE_MOON))
+    p.restore()
 
 
 def draw_arcadia_mark(p: QPainter, r: QRectF) -> None:
@@ -403,8 +438,36 @@ def _arcadia_art(p: QPainter, kind: str, w: int, h: int) -> None:
         p.restore()
 
 
+def _solstice_art(p: QPainter, kind: str, w: int, h: int) -> None:
+    if kind == "_logo":
+        _wordmark(p, QRectF(0, 0, w, h), "Solstice", 170, SOLSTICE_INK)
+        return
+    _art_bg(p, w, h, "solstice")
+    if kind == "p":
+        _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, SOLSTICE_SUN, 65)
+        _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, SOLSTICE_MOON, 45)
+        draw_solstice_mark(p, QRectF(w * 0.23, h * 0.23, w * 0.54, w * 0.54))
+        _wordmark(p, QRectF(40, h * 0.64, w - 80, h * 0.16), "Solstice", 96, SOLSTICE_INK)
+    elif kind == "":
+        _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, SOLSTICE_SUN, 65)
+        _glow(p, w, h, w * 0.75, h * 0.8, h * 0.8, SOLSTICE_MOON, 45)
+        draw_solstice_mark(p, QRectF(70, h * 0.5 - h * 0.34, h * 0.68, h * 0.68))
+        _wordmark(p, QRectF(380, 60, w - 440, h - 120), "Solstice", 104, SOLSTICE_INK)
+    else:
+        _glow(p, w, h, w * 0.25, h * 0.3, h * 1.1, SOLSTICE_SUN, 60)
+        _glow(p, w, h, w * 0.8, h * 0.75, h * 0.9, SOLSTICE_MOON, 45)
+        p.save()
+        p.setOpacity(0.16)
+        draw_solstice_mark(p, QRectF(w - h * 0.92, h * 0.08, h * 0.84, h * 0.84))
+        p.restore()
+
+
+_APP_ART = {"deckhand": _deckhand_art, "arcadia": _arcadia_art, "solstice": _solstice_art}
+
+
 def render_app(app_art: str, kind: str) -> QImage:
-    """One of Deckhand's or Arcadia's own Steam art images: app_art "deckhand" or "arcadia", kind a STEAM_ART key."""
+    """One of Deckhand's, Arcadia's or Solstice's own Steam art images: app_art "deckhand", "arcadia" or "solstice",
+    kind a STEAM_ART key."""
     if app_art not in APP_ART_BG:
         raise ValueError(f"no own Steam art for {app_art!r}")
     w, h = STEAM_ART[kind]
@@ -413,7 +476,7 @@ def render_app(app_art: str, kind: str) -> QImage:
     p = QPainter(img)
     p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
                      | QPainter.RenderHint.TextAntialiasing)
-    (_arcadia_art if app_art == "arcadia" else _deckhand_art)(p, kind, w, h)
+    _APP_ART[app_art](p, kind, w, h)
     p.end()
     return img
 
@@ -436,14 +499,14 @@ def _png_data(img: QImage) -> bytes:
 
 
 def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
-    """Paths holding exactly the generic art older Deckhand versions drew for Deckhand's or Arcadia's shortcut
-    (before the own art was tracked): the own art can replace those, while anything else is left alone."""
+    """Paths holding exactly the generic art older Deckhand versions drew for Deckhand's, Arcadia's or Solstice's
+    shortcut (before the own art was tracked): the own art can replace those, while anything else is left alone."""
     if app_art not in APP_ART_BG or not appid:
         return set()
     if not any((grid / f"{appid}{kind}.png").is_file() for grid in grid_dirs for kind in STEAM_ART):
         return set()
-    name = "Deckhand" if app_art == "deckhand" else "Arcadia"
-    icon = logo_image(512) if app_art == "deckhand" else logo("arcadia")
+    name = {"deckhand": "Deckhand", "arcadia": "Arcadia", "solstice": "Solstice"}[app_art]
+    icon = logo_image(512) if app_art == "deckhand" else logo(app_art)
     # Compare decoded pixels rather than PNG bytes: metadata and compression can differ.
     # Round-trip the reference through PNG too, so any alpha conversion during saving matches.
     fmt = QImage.Format.Format_ARGB32
@@ -454,9 +517,11 @@ def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
         for kind, image in drawn.items():
             p = grid / f"{appid}{kind}.png"
             existing = load_icon(str(p)) if p.is_file() else None
-            if existing is not None and existing.colorSpace() == image.colorSpace() \
-                    and existing.convertToFormat(fmt) == image:
-                out.add(str(p))
+            if existing is not None:
+                got = existing.convertToFormat(fmt)
+                got.setColorSpace(image.colorSpace())  # (compare pixels, not PNG metadata)
+                if got == image:
+                    out.add(str(p))
     return out
 
 

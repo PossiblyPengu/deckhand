@@ -116,9 +116,9 @@ class UpdateResult:
 
 
 class UpdateRunThread(QThread):
-    """The updates Menu → Updates runs itself, one after another: Arcadia, Nexus Launcher, GE-Proton and Deckhand's
-    own (`parts` names them in the order to do them). Each gets its download, checksum check and setup; whichever
-    fails, the rest still get theirs."""
+    """The updates Menu → Updates runs itself, one after another: Arcadia, Nexus Launcher, Solstice, GE-Proton and
+    Deckhand's own (`parts` names them in the order to do them). Each gets its download, checksum check and setup;
+    whichever fails, the rest still get theirs."""
     phase = pyqtSignal(str)  # the download starting now ("Downloading Arcadia…", "Downloading Deckhand 5.0.0…")
     status = pyqtSignal(str)  # what it's doing when no bytes are moving ("Adding Arcadia to Steam…")
     progress = pyqtSignal(int, int)
@@ -130,8 +130,8 @@ class UpdateRunThread(QThread):
 
     def run(self) -> None:
         result = UpdateResult()
-        steps = {"arcadia": self._arcadia, "nexus": self._nexus, "ge-proton": self._ge_proton,
-                 "deckhand": self._deckhand}
+        steps = {"arcadia": self._arcadia, "nexus": self._nexus, "solstice": self._solstice,
+                 "ge-proton": self._ge_proton, "deckhand": self._deckhand}
         for part in self.parts:
             if self.isInterruptionRequested():
                 result.cancelled = True  # (cancelled between two: the rest don't start)
@@ -162,6 +162,14 @@ class UpdateRunThread(QThread):
                                         cancelled=self.isInterruptionRequested)
         self.status.emit("Adding Nexus Launcher to Steam…")
         got.app = addons.set_up_nexus(self.paths)
+        got.version, got.info = version, info
+
+    def _solstice(self, got: PartResult) -> None:
+        self.phase.emit("Downloading Solstice…")
+        info: dict = {}
+        version = addons.download_solstice(self.progress.emit, info=info, cancelled=self.isInterruptionRequested)
+        self.status.emit("Adding Solstice to Steam…")
+        got.app = addons.set_up_solstice(self.paths)
         got.version, got.info = version, info
 
     def _ge_proton(self, got: PartResult) -> None:

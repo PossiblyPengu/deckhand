@@ -1,6 +1,7 @@
 """Games (the Stores section): every way to get games onto the Deck, under headings. Game stores other than Steam
 (Linux apps from Flathub, Windows apps with Proton), plus the add-ons that are ways to get games: Arcadia for retro
-games, Lutris, and Nexus Launcher for Xbox PC games (their actions are the Tools section's, AddonActions)."""
+games, Lutris, Nexus Launcher for Xbox PC games and Solstice for streaming from your PC (their actions are the Tools
+section's, AddonActions)."""
 from __future__ import annotations
 
 from pathlib import Path

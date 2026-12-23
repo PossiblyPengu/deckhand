@@ -1,8 +1,8 @@
 """Updates for Deckhand and the apps it put on the Deck, and telling you about them, in Game Mode too.
 
-`check()` looks at Deckhand, Arcadia, Nexus Launcher, Decky Loader and GE-Proton, each against its latest release:
-the AppImages by the checksum their release publishes (a file that differs from the latest one is out of date; no
-version number has to be read from it), Decky and GE-Proton by version. An add-on that isn't installed, or a source
+`check()` looks at Deckhand, Arcadia, Nexus Launcher, Solstice, Decky Loader and GE-Proton, each against its latest
+release: the AppImages by the checksum their release publishes (a file that differs from the latest one is out of date;
+no version number has to be read from it), Decky and GE-Proton by version. An add-on that isn't installed, or a source
 that can't be reached, is skipped.
 
 `notify()` tells you about the ones you haven't been told about yet, with an ordinary desktop notification. In
@@ -33,9 +33,10 @@ EVERY_HOURS = 6
 # What Menu → Updates updates by itself, as the update page names them (in the order it names them), and the order it
 # runs them in: Deckhand last, so it is restarted once, when the add-ons are done. (Decky Loader isn't one of them:
 # its installer asks for the admin password.)
-SELF_UPDATES = ("deckhand", "arcadia", "nexus", "ge-proton")
-NAMES = {"deckhand": "Deckhand", "arcadia": "Arcadia", "nexus": "Nexus Launcher", "ge-proton": "GE-Proton"}
-RUN_ORDER = ("arcadia", "nexus", "ge-proton", "deckhand")
+SELF_UPDATES = ("deckhand", "arcadia", "nexus", "solstice", "ge-proton")
+NAMES = {"deckhand": "Deckhand", "arcadia": "Arcadia", "nexus": "Nexus Launcher", "solstice": "Solstice",
+         "ge-proton": "GE-Proton"}
+RUN_ORDER = ("arcadia", "nexus", "solstice", "ge-proton", "deckhand")
 
 
 def label(part: str, version: str) -> str:
@@ -136,6 +137,16 @@ def check_nexus(home: Path | None = None, fetch=None, paths: core.Paths | None =
     return None
 
 
+def check_solstice(home: Path | None = None, fetch=None, paths: core.Paths | None = None) -> Found | None:
+    app = addons.solstice_app(home)
+    if app is None:
+        return None
+    version, _url, sha = addons.solstice_release(fetch)
+    if sha and _hash(app, "sha256", paths) != sha:
+        return Found("solstice", "Solstice", version)
+    return None
+
+
 def check_decky(home: Path | None = None, fetch=None) -> Found | None:
     have = addons.decky_version(home)
     if not have or have == "installed":
@@ -166,6 +177,7 @@ def check(paths: core.Paths | None = None, home: Path | None = None, fetch=None,
         lambda: check_deckhand(deckhand_sources),
         lambda: check_arcadia(home, fetch, paths),
         lambda: check_nexus(home, fetch, paths),
+        lambda: check_solstice(home, fetch, paths),
         lambda: check_decky(home, fetch),
         lambda: check_ge_proton(roots, fetch),
     ]
