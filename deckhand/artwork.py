@@ -203,7 +203,8 @@ def write_steam_artwork(appid: int, name: str, icon: QImage | None, grid_dirs: l
                         pass
             if if_changed and target.is_file():
                 try:
-                    if target.read_bytes() == data:
+                    now = target.read_bytes()
+                    if now == data or same_picture(QImage.fromData(now), QImage.fromData(data)):
                         continue  # (already the image Deckhand would write)
                 except OSError:
                     pass
@@ -498,8 +499,36 @@ def _png_data(img: QImage) -> bytes:
     return data.data()
 
 
+# Qt doesn't always draw the same text identically: depending on what the process drew before, the edges of the
+# letters come out slightly different (up to 40 of 255 seen, on under 1 % of the pixels).
+JITTER_LEVEL, JITTER_SHARE = 64, 0.03
+
+
+def same_picture(a: QImage, b: QImage) -> bool:
+    """Whether two images show the same drawing: equal pixels, but for the small differences in how Qt draws text."""
+    if a.isNull() or b.isNull() or a.size() != b.size():
+        return False
+    fmt = QImage.Format.Format_ARGB32_Premultiplied  # (the colour of see-through pixels doesn't count)
+    a, b = a.convertToFormat(fmt), b.convertToFormat(fmt)
+    x, y = (bytes(i.constBits().asarray(i.sizeInBytes())) for i in (a, b))
+    if x == y:
+        return True
+    left = int(a.width() * a.height() * JITTER_SHARE)  # pixels that may still differ
+    line = a.bytesPerLine()
+    for at in range(0, len(x), line):
+        row, other = x[at:at + line], y[at:at + line]
+        if row == other:
+            continue
+        for i in range(0, line, 4):
+            if row[i:i + 4] != other[i:i + 4]:
+                left -= 1
+                if left < 0 or any(abs(p - q) > JITTER_LEVEL for p, q in zip(row[i:i + 4], other[i:i + 4])):
+                    return False
+    return True
+
+
 def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
-    """Paths holding exactly the generic art older Deckhand versions drew for Deckhand's, Arcadia's or Solstice's
+    """Paths holding the generic art older Deckhand versions drew for Deckhand's, Arcadia's or Solstice's
     shortcut (before the own art was tracked): the own art can replace those, while anything else is left alone."""
     if app_art not in APP_ART_BG or not appid:
         return set()
@@ -507,21 +536,16 @@ def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
         return set()
     name = {"deckhand": "Deckhand", "arcadia": "Arcadia", "solstice": "Solstice"}[app_art]
     icon = logo_image(512) if app_art == "deckhand" else logo(app_art)
-    # Compare decoded pixels rather than PNG bytes: metadata and compression can differ.
+    # Compare decoded pixels rather than PNG bytes: metadata and compression can differ (and see same_picture).
     # Round-trip the reference through PNG too, so any alpha conversion during saving matches.
-    fmt = QImage.Format.Format_ARGB32
-    drawn = {kind: QImage.fromData(_png_data(render(kind, name, icon)), "PNG").convertToFormat(fmt)
-             for kind in STEAM_ART}
+    drawn = {kind: QImage.fromData(_png_data(render(kind, name, icon)), "PNG") for kind in STEAM_ART}
     out: set[str] = set()
     for grid in grid_dirs:
         for kind, image in drawn.items():
             p = grid / f"{appid}{kind}.png"
             existing = load_icon(str(p)) if p.is_file() else None
-            if existing is not None:
-                got = existing.convertToFormat(fmt)
-                got.setColorSpace(image.colorSpace())  # (compare pixels, not PNG metadata)
-                if got == image:
-                    out.add(str(p))
+            if existing is not None and same_picture(existing, image):
+                out.add(str(p))
     return out
 
 

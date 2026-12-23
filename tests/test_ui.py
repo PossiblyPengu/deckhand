@@ -660,6 +660,27 @@ class TestWindow(Env):
         self.assertEqual({kind: (grid / f"{deck_id}{kind}.png").read_bytes() for kind in artwork.STEAM_ART},
                          before)
 
+    def test_the_same_drawing_is_known_despite_how_qt_draws_text(self):
+        from PyQt6.QtGui import QColor
+        from deckhand import artwork
+        drawn = artwork.render_app("deckhand", "p")
+        self.assertTrue(artwork.same_picture(drawn, drawn.copy()))
+
+        def changed(level, pixels):
+            img = drawn.copy()
+            for i in range(pixels):
+                x, y = i % img.width(), i // img.width()
+                c = img.pixelColor(x, y)
+                img.setPixelColor(x, y, QColor(c.red() + level, c.green(), c.blue()))
+            return img
+
+        self.assertTrue(artwork.same_picture(drawn, changed(40, 2000)))  # (letters' edges, a little different)
+        self.assertFalse(artwork.same_picture(drawn, changed(150, 1)))  # (something else drawn on it)
+        self.assertFalse(artwork.same_picture(drawn, changed(5, 60_000)))  # (a tint over a good part of it)
+        self.assertFalse(artwork.same_picture(drawn, artwork.render_app("deckhand", "")))  # (another size)
+        self.assertFalse(artwork.same_picture(artwork.render_app("deckhand", "_logo"),
+                                              artwork.render_app("solstice", "_logo")))
+
     def test_add_deckhand_to_steam_when_already_in_steam_refreshes_its_art(self):
         from unittest import mock
         from deckhand import app as app_mod
@@ -1445,8 +1466,9 @@ class TestWindow(Env):
         self.assertIn("Pinned", row("Cool Game").text())
         pick["label"] = "Uninstall"  # the program's sheet, then the uninstall question
         page._activate(row("Cool Game"))
-        self.wait_for(lambda: core.Library(self.paths).load() == [] and page.list.count() == 1
-                       and page._name(page.list.item(0)) == "Arcadia" and page.thread is None)
+        self.wait_for(lambda: [a.name for a in core.Library(self.paths).load()] == ["Arcadia"]
+                      and page.list.count() == 1 and page._name(page.list.item(0)) == "Arcadia"
+                      and page.thread is None)
         self.assertNotIn(app_id, page.pins)
         self.assertEqual(self.paths.state().get("installed_pins"), [])
         self.assertNotIn("Pinned", page.list.item(0).text())
@@ -1663,6 +1685,8 @@ class TestWindow(Env):
             offered.append((title, tuple(buttons)))
             if title == f"Restore {app.name}'s saves?":
                 return 0  # the newest backup
+            if title == f"Uninstall {app.name}?":
+                return list(buttons).index("Back up saves, then uninstall")
             if title == "Free up space":
                 return list(buttons).index(next(b for b in buttons if "older save backups" in b))
             return list(buttons).index(pick["label"]) if pick["label"] in buttons else -1
@@ -1699,7 +1723,7 @@ class TestWindow(Env):
         backup = saves.backups(self.paths, app.name)[0]
         backup.rename(saves.backup_dir(self.paths, app.name) / "2000-01-01 10.00.00.zip")
         # Uninstalling with a backup removes the row straight away; the other program stays.
-        pick["label"] = "Back up saves, then uninstall"
+        pick["label"] = "Uninstall"  # the program's sheet, then the uninstall question (answered in ask)
         page._activate(row("Cool Game"))
         self.wait_for(lambda: page.list.count() == 1 and page._name(page.list.item(0)) == "Arcadia"
                        and page.thread is None)
@@ -3115,7 +3139,7 @@ class TestWindow(Env):
         self.answers = [0]  # Install
         page._activate(item(discord))
         self.assertEqual(self.asked[-1], "Install Discord?")
-        self.wait_for(lambda: "Installed  ·  In Steam" in item(discord).text())
+        self.wait_for(lambda: "Installed  ·  Updated just now  ·  In Steam" in item(discord).text())
         # A Desktop Mode tool: installed only.
         self.answers = [0]
         page._activate(item(flatseal))
