@@ -142,7 +142,7 @@ def check_solstice(home: Path | None = None, fetch=None, paths: core.Paths | Non
     if app is None:
         return None
     version, _url, sha = addons.solstice_release(fetch)
-    if sha and _hash(app, "sha256", paths) != sha:
+    if sha and _hash(app, "sha512", paths) != sha:
         return Found("solstice", "Solstice", version)
     return None
 

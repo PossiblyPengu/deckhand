@@ -3951,21 +3951,13 @@ class TestWindow(Env):
 
     def _fake_solstice_update(self, version="0.1.7"):
         """A Solstice AppImage on the Deck and its update, from a faked GitHub release: (its file, new bytes)."""
-        import hashlib
-        import json
         from deckhand import addons
-        from tests.test_addons import FakeResponse
+        from tests.test_addons import FakeResponse, solstice_release
         real = addons.download_solstice
         body = b"\x7fELF" + b"solstice " + version.encode()
-        name = f"Solstice-{version}.AppImage"
-
-        def release(_url):
-            return json.dumps({"tag_name": f"v{version}", "assets": [
-                {"name": name, "browser_download_url": "https://example.invalid/solstice",
-                 "digest": "sha256:" + hashlib.sha256(body).hexdigest()}]}).encode()
 
         def fake(progress=lambda d, t: None, **kw):
-            return real(progress, fetch=release, opener=lambda _url: FakeResponse(body), info=kw.get("info"),
+            return real(progress, fetch=lambda _url: solstice_release(body, version), opener=lambda _url: FakeResponse(body), info=kw.get("info"),
                         cancelled=kw.get("cancelled", lambda: False))
 
         addons.download_solstice = fake

@@ -583,32 +583,36 @@ class TestDownloadsAreChecked(Env):
 SOLSTICE_BODY = b"\x7fELF" + b"\0" * 4000
 
 
-def solstice_release(body: bytes = SOLSTICE_BODY, digest: str | None = None, tag: str = "v0.1.7",
-                     assets: list[dict] | None = None) -> bytes:
+def solstice_release(body: bytes = SOLSTICE_BODY, version: str = "0.1.7", sha: str | None = None) -> bytes:
+    """The latest-linux.yml of a Solstice release, as electron-builder writes it."""
+    import base64
     import hashlib
-    if assets is None:
-        name = f"Solstice-{tag.lstrip('v')}.AppImage"
-        asset: dict = {"name": name, "browser_download_url": f"https://example.invalid/{name}"}
-        if digest != "none":
-            asset["digest"] = digest or "sha256:" + hashlib.sha256(body).hexdigest()
-        assets = [
-            {"name": "Solstice-Setup-0.1.7.exe", "browser_download_url": "https://example.invalid/Setup.exe"},
-            {"name": "latest-linux.yml", "browser_download_url": "https://example.invalid/latest-linux.yml"},
-            asset,
-        ]
-    return json.dumps({"tag_name": tag, "assets": assets}).encode()
+    name = f"Solstice-{version}.AppImage"
+    sha = base64.b64encode(hashlib.sha512(body).digest()).decode() if sha is None else sha
+    return (f"version: {version}\nfiles:\n  - url: {name}\n    sha512: {sha}\n    size: {len(body)}\n"
+            f"    blockMapSize: 133532\npath: {name}\nsha512: {sha}\n"
+            "releaseDate: '2026-12-23T21:39:11.820Z'\n").encode()
 
 
 class TestSolstice(Env):
-    def test_release_picks_the_appimage_and_requires_its_checksum(self):
-        version, url, sha = addons.solstice_release(lambda _u: solstice_release())
-        self.assertEqual((version, url.endswith("Solstice-0.1.7.AppImage"), len(sha)), ("0.1.7", True, 64))
-        with self.assertRaises(core.InstallError) as ctx:
-            addons.solstice_release(lambda _u: solstice_release(digest="none"))
-        self.assertIn("doesn't list a checksum", str(ctx.exception))
-        with self.assertRaises(core.InstallError):
-            addons.solstice_release(lambda _u: solstice_release(assets=[
-                {"name": "Solstice-Setup-0.1.7.exe", "browser_download_url": "https://example.invalid/s"}]))
+    def test_release_names_the_appimage_and_requires_its_checksum(self):
+        import hashlib
+        asked = []
+        version, url, sha = addons.solstice_release(lambda u: (asked.append(u), solstice_release())[1])
+        self.assertEqual((version, sha), ("0.1.7", hashlib.sha512(SOLSTICE_BODY).hexdigest()))
+        self.assertEqual(url, "https://github.com/PossiblyPengu/Solstice/releases/download/v0.1.7/"
+                              "Solstice-0.1.7.AppImage")
+        self.assertEqual(len(asked), 1)
+        self.assertNotIn("api.github.com", asked[0])  # (its hourly limit can't stop an install)
+        for sha in ("", "bm90IGEgY2hlY2tzdW0=", "***"):
+            with self.assertRaises(core.InstallError) as ctx:
+                addons.solstice_release(lambda _u: solstice_release(sha=sha))
+            self.assertIn("doesn't list a checksum", str(ctx.exception))
+        for text in (b"", b"<html>Not found</html>", solstice_release().replace(b"path: Sol", b"path: ../Sol"),
+                     solstice_release().replace(b".AppImage", b".exe")):
+            with self.assertRaises(core.InstallError) as ctx:
+                addons.solstice_release(lambda _u: text)
+            self.assertIn("Couldn't find Solstice's AppImage", str(ctx.exception))
 
     def test_downloaded_checked_and_added_to_steam_once(self):
         a = addons.addon("solstice")
@@ -617,7 +621,7 @@ class TestSolstice(Env):
         version = addons.download_solstice(fetch=lambda _u: solstice_release(),
                                            opener=lambda _u: FakeResponse(SOLSTICE_BODY), info=info)
         self.assertEqual(version, "0.1.7")
-        self.assertEqual((info["algo"], info["verified"], len(info["sha"])), ("sha256", True, 64))
+        self.assertEqual((info["algo"], info["verified"], len(info["sha"])), ("sha512", True, 128))
         appimage = self.home / "Applications" / addons.SOLSTICE_APPIMAGE
         self.assertEqual(appimage.read_bytes(), SOLSTICE_BODY)
         self.assertTrue(os.access(appimage, os.X_OK))
@@ -636,7 +640,7 @@ class TestSolstice(Env):
 
     def test_a_wrong_checksum_leaves_nothing(self):
         with self.assertRaises(core.InstallError):
-            addons.download_solstice(fetch=lambda _u: solstice_release(digest="sha256:" + "0" * 64),
+            addons.download_solstice(fetch=lambda _u: solstice_release(b"another file"),
                                      opener=lambda _u: FakeResponse(SOLSTICE_BODY))
         self.assertEqual(list((self.home / "Applications").iterdir()), [])
 

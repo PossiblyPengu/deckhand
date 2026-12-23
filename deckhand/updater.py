@@ -24,6 +24,7 @@ ASSET = "deckhand-linux-x86_64"
 MANIFEST = "deckhand.json"
 API = f"https://api.github.com/repos/{REPO}"
 RELEASE_API = f"{API}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{REPO}/releases"  # (the same files, without the API's hourly limit)
 USER_AGENT = "Deckhand-updater"
 
 
@@ -38,6 +39,10 @@ class Update:
 
 class UpdateError(Exception):
     code = 0  # the HTTP status, when that is what failed
+
+
+class RateLimited(UpdateError):
+    """GitHub's API answers only so many requests an hour (60) from one network, whoever made them."""
 
 
 class Cancelled(Exception):
@@ -67,6 +72,20 @@ def _ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+def _rate_limit_text(code: int, headers, now: float | None = None) -> str:
+    """What to say when GitHub's API refuses because its hourly limit is used up, "" for any other error."""
+    if code not in (403, 429) or (headers.get("X-RateLimit-Remaining") or "").strip() != "0":
+        return ""
+    try:
+        wait = int(headers.get("X-RateLimit-Reset") or 0) - (time.time() if now is None else now)
+    except ValueError:
+        wait = 0
+    minutes = -(-int(wait) // 60)
+    when = f"in {minutes} minute{'s' if minutes != 1 else ''}" if 1 <= minutes <= 60 else "in an hour"
+    return ("GitHub answers only so many requests an hour from one network, and yours has used them up. "
+            f"Try again {when}.")
+
+
 def _open(url: str, timeout: float, headers: dict[str, str] | None = None):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache",
                                                **(headers or {})})
@@ -75,7 +94,8 @@ def _open(url: str, timeout: float, headers: dict[str, str] | None = None):
         return urllib.request.urlopen(req, timeout=timeout, context=ctx)
     except urllib.error.HTTPError as e:
         e.close()  # an HTTP error still holds the open connection
-        err = UpdateError(f"HTTP {e.code} for {url.split('?')[0]}")
+        limited = _rate_limit_text(e.code, e.headers)
+        err = RateLimited(limited) if limited else UpdateError(f"HTTP {e.code} for {url.split('?')[0]}")
         err.code = e.code
         raise err from None
 
@@ -92,15 +112,32 @@ def _sha_from_text(text: str) -> str:
     return m.group(1).lower()
 
 
-def from_release(api_url: str = RELEASE_API) -> Update | None:
+def from_release(api_url: str = RELEASE_API, page: str = RELEASES_PAGE) -> Update | None:
     """The latest GitHub release, if it carries the app and its .sha256."""
-    data = json.loads(fetch(api_url))
+    try:
+        data = json.loads(fetch(api_url))
+    except UpdateError as e:
+        if e.code not in (403, 429):
+            raise
+        return from_release_page(page)  # (GitHub's API won't answer this network just now)
     assets = {a.get("name"): a.get("browser_download_url") for a in data.get("assets", [])}
     if ASSET not in assets or f"{ASSET}.sha256" not in assets:
         return None
     sha = _sha_from_text(fetch(assets[f"{ASSET}.sha256"]).decode(errors="replace"))
     notes = (data.get("body") or "").strip()
     return Update(data.get("tag_name", "0").lstrip("v"), assets[ASSET], sha, notes[:600], "release")
+
+
+def from_release_page(page: str = RELEASES_PAGE) -> Update | None:
+    """The latest release without GitHub's API, as get.sh gets it: <page>/latest leads to <page>/tag/v<version>, and
+    the files are under <page>/download/v<version>. (What's new isn't there.)"""
+    with _open(f"{page}/latest", 8.0) as r:
+        tag = r.geturl().rstrip("/").rsplit("/", 1)[-1]
+    if not re.fullmatch(r"v?\d+(\.\d+)*", tag):
+        raise UpdateError("Couldn't tell the latest version from GitHub's releases page")
+    files = f"{page}/download/{tag}"
+    sha = _sha_from_text(fetch(f"{files}/{ASSET}.sha256").decode(errors="replace"))
+    return Update(tag.lstrip("v"), f"{files}/{ASSET}", sha, "", "release")
 
 
 def from_manifest(base_url: str) -> Update | None:

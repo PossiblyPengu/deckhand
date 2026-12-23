@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from deckhand import addons, updater, updates  # noqa: E402
+from tests.test_addons import solstice_release  # noqa: E402
 from tests.test_core import Env  # noqa: E402
 
 
@@ -25,7 +26,7 @@ class TestUpdates(Env):
     def fetch(self, url: str) -> bytes:
         for key, body in self.releases.items():
             if key in url:
-                return json.dumps(body).encode()
+                return body if isinstance(body, bytes) else json.dumps(body).encode()
         raise updater.UpdateError(f"offline: {url}")
 
     def arcadia_release(self, version: str, content: bytes) -> None:
@@ -54,15 +55,10 @@ class TestUpdates(Env):
     def test_a_solstice_that_differs_from_the_latest_release_has_an_update(self):
         app = self.home / "Applications" / addons.SOLSTICE_APPIMAGE
         app.write_bytes(b"solstice 0.1.5")
-        body = b"solstice 0.1.7"
-        self.releases["PossiblyPengu/Solstice"] = {
-            "tag_name": "v0.1.7",
-            "assets": [{"name": "Solstice-0.1.7.AppImage", "browser_download_url": "https://example/s",
-                        "digest": "sha256:" + hashlib.sha256(body).hexdigest()}]}
+        self.releases["PossiblyPengu/Solstice"] = solstice_release(b"solstice 0.1.7")
         found = self.check()
         self.assertEqual([(f.id, f.latest) for f in found], [("solstice", "0.1.7")])
-        self.releases["PossiblyPengu/Solstice"]["assets"][0]["digest"] = \
-            "sha256:" + hashlib.sha256(b"solstice 0.1.5").hexdigest()
+        self.releases["PossiblyPengu/Solstice"] = solstice_release(b"solstice 0.1.5", version="0.1.5")
         self.assertEqual(self.check(), [])
 
     def test_its_checksum_is_remembered_and_made_again_when_the_file_changes(self):

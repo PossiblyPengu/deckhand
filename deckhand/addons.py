@@ -11,6 +11,7 @@ Steam, as Apps with kind "addon".
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -35,7 +36,8 @@ NEXUS_RELEASES_API = "https://api.github.com/repos/domsvoboda/nexus-launcher/rel
 # Its release files have been named both ways (the project is renaming from Xodus Nexus to Nexus Launcher), newest first.
 NEXUS_FAMILIES = ("Nexus-Launcher-", "Xodus-Nexus-")
 NEXUS_APPIMAGE = "Nexus-Launcher.AppImage"  # what the project's own installer calls it too
-SOLSTICE_RELEASE_API = "https://api.github.com/repos/PossiblyPengu/Solstice/releases/latest"
+SOLSTICE_RELEASES = "https://github.com/PossiblyPengu/Solstice/releases"
+SOLSTICE_LATEST = f"{SOLSTICE_RELEASES}/latest/download/latest-linux.yml"
 SOLSTICE_APPIMAGE = "Solstice.AppImage"  # the name Deckhand keeps its copy under
 
 
@@ -719,50 +721,45 @@ def solstice_shortcut_of_yours(roots=None, home: Path | None = None) -> int:
     return 0
 
 
-def solstice_asset(assets: list[dict]) -> dict | None:
-    """The Linux AppImage among a Solstice release's files (Solstice-<version>.AppImage)."""
-    for a in assets:
-        if not isinstance(a, dict) or not a.get("browser_download_url"):
-            continue
-        name = str(a.get("name", "")).lower()
-        if name == "solstice.appimage" or (name.startswith("solstice-") and name.endswith(".appimage")):
-            return a
-    return None
-
-
 def solstice_release(fetch: Callable[[str], bytes] | None = None) -> tuple[str, str, str]:
-    """(version, AppImage URL, sha256 or "") of Solstice's latest release. GitHub lists each file's sha256, and it
-    is required: nothing is downloaded without one."""
-    data = json.loads((fetch or (lambda url: updater.fetch(url, timeout=30)))(SOLSTICE_RELEASE_API))
-    if not isinstance(data, dict):
-        data = {}
-    asset = solstice_asset(data.get("assets") or [])
-    if not asset:
+    """(version, AppImage URL, sha512) of Solstice's latest release, from the latest-linux.yml every release has (the
+    file Solstice updates itself from). It is a plain download: GitHub's API, which answers only so many requests an
+    hour, isn't needed. The checksum is required: nothing is downloaded without one."""
+    text = (fetch or (lambda url: updater.fetch(url, timeout=30)))(SOLSTICE_LATEST).decode("utf-8", "replace")
+
+    def field(name: str) -> str:  # (the ones at the start of a line: those of the AppImage itself)
+        m = re.search(rf"^{name}:[ \t]*(['\"]?)(\S+)\1[ \t]*\r?$", text, re.M)
+        return m.group(2) if m else ""
+
+    version, name = field("version"), field("path")
+    if not re.fullmatch(r"\d+(\.\d+)*", version) or not re.fullmatch(r"[\w.-]+\.AppImage", name):
         raise core.InstallError("Couldn't find Solstice's AppImage in its latest release. Try again later.")
-    digest = str(asset.get("digest") or "")
-    sha = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
-    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+    try:
+        sha = base64.b64decode(field("sha512"), validate=True)
+    except ValueError:
+        sha = b""
+    if len(sha) != hashlib.sha512().digest_size:
         raise core.InstallError("Solstice's release doesn't list a checksum for its download, so nothing was "
                                 "downloaded. Try again later.")
-    return str(data.get("tag_name", "")).lstrip("v"), str(asset["browser_download_url"]), sha
+    return version, f"{SOLSTICE_RELEASES}/download/v{version}/{name}", sha.hex()
 
 
 def download_solstice(progress: Callable[[int, int], None] = lambda done, total: None,
                       fetch: Callable[[str], bytes] | None = None, opener=None, home: Path | None = None,
                       info: dict | None = None, cancelled: Callable[[], bool] = lambda: False) -> str:
     """Download Solstice's latest AppImage into ~/Applications (over the one there, once it's whole and checked
-    against the SHA-256 GitHub lists for it). Returns its version. `info` is filled with what was fetched
+    against the SHA-512 its release lists for it). Returns its version. `info` is filled with what was fetched
     ({"url", "sha", "algo", "verified"}) for the download log."""
     version, url, sha = solstice_release(fetch)
     if info is not None:
-        info.update(url=url, sha=sha, algo="sha256", verified=True)
+        info.update(url=url, sha=sha, algo="sha512", verified=True)
     dest = solstice_app(home) or (home or Path.home()) / "Applications" / SOLSTICE_APPIMAGE
 
     def check(head: bytes) -> None:
         if not head.startswith(b"\x7fELF"):
             raise core.InstallError("The Solstice download was damaged. Try again.")
 
-    digest = hashlib.sha256()
+    digest = hashlib.sha512()
     new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check,
                               cancelled=cancelled)
     if sha and digest.hexdigest() != sha:
