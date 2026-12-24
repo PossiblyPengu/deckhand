@@ -164,7 +164,7 @@ class TestFlathubAddons(FlatpakEnv):
         discord = addons.addon("discord")
         self.assertEqual(addons.status(discord, installed=set()), "Not installed")
         app = streaming.set_up(discord.service, self.paths, roots=[self.steam], kind="addon")
-        self.assertIn("install --system -y --noninteractive flathub com.discordapp.Discord", self.calls())
+        self.assertIn("install --system -y flathub com.discordapp.Discord", self.calls())
         self.assertEqual((app.kind, app.id), ("addon", "addon-discord"))
         self.assertIn("exec flatpak run com.discordapp.Discord", Path(app.launcher).read_text())
         self.assertEqual(Path(app.icon).name, "addon-discord.png")

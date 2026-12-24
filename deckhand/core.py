@@ -31,6 +31,9 @@ ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".iso")  # a setup file inside one of
 # ── Paths ────────────────────────────────────────────────────────────────────
 
 
+_STATE_LOCK = threading.RLock()  # (see Paths.change)
+
+
 @dataclass
 class Paths:
     root: Path
@@ -80,14 +83,21 @@ class Paths:
         return data if isinstance(data, dict) else {}
 
     def remember(self, **values) -> None:
-        data = {**self.state(), **values}
-        try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_file.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            os.replace(tmp, self.state_file)
-        except OSError:
-            pass
+        self.change(lambda state: values)
+
+    def change(self, what: Callable[[dict], dict]) -> None:
+        """Remember what `what(the state now)` returns. One change at a time: background checks and the window both
+        remember things, and two at once would each write back the state without the other's change."""
+        with _STATE_LOCK:
+            state = self.state()
+            data = {**state, **what(state)}
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                tmp = self.state_file.with_suffix(f".{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                os.replace(tmp, self.state_file)
+            except OSError:
+                pass
 
 
 # ── The data folder: ~/.local/share/deckhand ─────────────────────────────────
@@ -2726,30 +2736,67 @@ def _version_strings(blob: bytes) -> dict[str, str]:
     return out
 
 
-def exe_file_description(exe: Path) -> str:
-    """The FileDescription (or ProductName) a Windows program's .exe carries — the app menu's second
-    line — "" when it has none or isn't a Windows program."""
+def exe_strings(exe: Path) -> dict[str, str]:
+    """What a Windows program's .exe says about itself (FileDescription, ProductName, ProductVersion…), {} when it
+    says nothing or isn't a Windows program."""
     try:
         with open(exe, "rb") as f:
             mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
     except (OSError, ValueError):
-        return ""
+        return {}
     try:
         tree = _pe_rsrc(mm)
         if tree is None:
-            return ""
+            return {}
         entries, leaf = tree
         for type_id, target in entries(0):
             if type_id == _RT_VERSION and target & 0x80000000:
                 blob = leaf(target)
                 if blob:
-                    strings = _version_strings(blob)
-                    return strings.get("FileDescription") or strings.get("ProductName") or ""
-        return ""
+                    return _version_strings(blob)
+        return {}
     except (struct.error, IndexError, ValueError, KeyError):
-        return ""
+        return {}
     finally:
         mm.close()
+
+
+def exe_file_description(exe: Path) -> str:
+    """The FileDescription (or ProductName) a Windows program's .exe carries — the app menu's second
+    line — "" when it has none or isn't a Windows program."""
+    strings = exe_strings(exe)
+    return strings.get("FileDescription") or strings.get("ProductName") or ""
+
+
+def strip_v(version: str) -> str:
+    """"2.22.4" for "v2.22.4"."""
+    return version[1:] if version[:1] in ("v", "V") and version[1:2].isdigit() else version
+
+
+def exe_version(exe: Path) -> str:
+    """The version a Windows program's .exe carries, the way people write it ("1, 6, 0, 0" → "1.6"), "" when it has
+    none worth showing."""
+    strings = exe_strings(exe)
+    for key in ("ProductVersion", "FileVersion"):
+        m = re.match(r"\s*[vV]?(\d+(?:\s*[.,]\s*\d+)*)", strings.get(key, ""))
+        if not m:
+            continue
+        parts = [str(int(n)) for n in re.findall(r"\d+", m.group(1))]
+        while len(parts) > 2 and parts[-1] == "0":
+            parts.pop()
+        if any(n != "0" for n in parts):
+            return ".".join(parts)
+    return ""
+
+
+def steamos_version(path: Path = Path("/etc/os-release")) -> str:
+    """"3.7.13" on SteamOS, "" on anything else."""
+    try:
+        text = path.read_text("utf-8", "replace")
+    except OSError:
+        return ""
+    said = {k: v.strip().strip("\"'") for k, _, v in (line.partition("=") for line in text.splitlines())}
+    return said.get("VERSION_ID", "") if said.get("ID") == "steamos" else ""
 
 
 def steam_is_running() -> bool:

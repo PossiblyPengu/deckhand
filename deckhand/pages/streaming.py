@@ -4,9 +4,10 @@ from __future__ import annotations
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
 
-from .. import addons, betterxcloud, core, streaming
-from ..widgets import Sheet, label
-from .common import page_header, PAGE_MARGINS, Searchable, STEAM_STATE, ago, logo_icon, on_choose, set_pill
+from .. import addons, betterxcloud, core, streaming, versions
+from ..widgets import SUB_ROLE, Sheet, StatusLine
+from .common import (page_header, PAGE_MARGINS, Searchable, STEAM_STATE, add_heading, ago, app_picture, app_row_icon, facts,
+                     keep_row, logo_icon, on_choose, set_pill, set_versions, steam_fact, update_words)
 
 
 class StreamingPage(Searchable):
@@ -21,14 +22,12 @@ class StreamingPage(Searchable):
         lay.setSpacing(12)
         page_header(lay, "stream", "Game streaming",
                     "Add a service to Steam and sign in the first time you open it. Leave with STEAM → Exit game.")
-        self.on_deck = label("Checking what's installed…", "muted")
-        lay.addWidget(self.on_deck)
         self.list = QListWidget()
         self.list.setIconSize(QSize(44, 44))
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
         self.add_search(lay)
-        self.status = label("", "muted")
+        self.status = StatusLine()
         lay.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -50,23 +49,31 @@ class StreamingPage(Searchable):
             app = apps.get(f"stream-{svc.id}")
             it = QListWidgetItem(logo_icon(svc.id, svc.name, svc.color), self._text(svc, app))
             it.setData(Qt.ItemDataRole.UserRole, svc.id)
-            if app is not None:
+            info = self.win.info(svc.id)
+            if not svc.is_web or info.state != versions.MISSING:  # (a website has no version: its browser's is below)
+                set_versions(it, info, svc.blurb)
+            else:
+                it.setData(SUB_ROLE, f"{svc.blurb}  ·  {self._opens_in(svc, app)}")
+            if info.state == versions.UPDATE:
+                set_pill(it, "Update", "busy")
+            elif app is not None:
                 state = self.steam.get(app.id, "out")
                 set_pill(it, STEAM_STATE[state], "done" if state == "in" else "todo")
             else:
                 set_pill(it, "In Steam", "done") if self.outside.get(svc.id) else set_pill(it, "Not added yet")
             self.list.addItem(it)
-        self.list.setCurrentRow(min(row, self.list.count() - 1))
+        players = [i for i in (*streaming.BROWSERS, streaming.BETTER_XCLOUD) if i in self.win.have]
+        if players:  # what the cloud services open in: apps too, with versions of their own
+            add_heading(self.list, "What they open in")
+        for i in players:
+            info = self.win.info(i)
+            it = QListWidgetItem(app_row_icon(i), f"{info.name}\n{self._used_by(i, apps)}")
+            it.setData(Qt.ItemDataRole.UserRole, i)
+            set_versions(it, info, self._used_by(i, apps))
+            set_pill(it, "Update", "busy") if info.state == versions.UPDATE else set_pill(it, "Installed", "done")
+            self.list.addItem(it)
+        keep_row(self.list, row)
         self._apply_search()
-        if self.installed is not None:
-            have = [f"{streaming.app_name(b)} {'✓' if b in self.installed else '✗'}" for b in streaming.BROWSERS]
-            for svc in streaming.SERVICES:
-                if svc.native and svc.native in self.installed:
-                    have.append(f"{streaming.app_name(svc.native)} ✓")
-                if svc.app:
-                    ok = svc.app in self.installed or f"local:{svc.id}" in self.installed
-                    have.append(f"{svc.name} {'✓' if ok else '✗'}")
-            self.on_deck.setText("On this Deck:  " + "   ".join(have))
         if self.installed is None and not self.win.busy_with_quietly("flatpaks"):
             self.win.run_worker(lambda _s: streaming.detect(streaming.installed_apps()), self._got_installed, lambda _m: None,
                                 kind="flatpaks")
@@ -104,10 +111,59 @@ class StreamingPage(Searchable):
             parts.append("or Chromium with Better xCloud")
         return f"{svc.name}\n" + "  ·  ".join(parts)
 
+    def _opens_in(self, svc: streaming.Service, app: core.App | None) -> str:
+        """"opens in Google Chrome", or what it would install first."""
+        if self.installed is None:
+            return "…"
+        uses = streaming.uses(svc, self.installed, bool(app and streaming.BETTER_XCLOUD in app.options))
+        return f"{'opens in' if uses in self.installed else 'installs'} {streaming.app_name(uses)}"
+
+    def _used_by(self, app_id: str, apps: dict[str, core.App]) -> str:
+        """Which of your streaming services open in this browser."""
+        if app_id == streaming.BETTER_XCLOUD:
+            return "Add-on for Xbox Cloud Gaming"
+        have = self.installed or {i for i in self.win.have if i in streaming.BROWSERS}
+        names = [a.name for a in streaming.used_by(app_id, list(apps.values()), have)]
+        return f"For {', '.join(names)}" if names else "Web browser, for the cloud services"
+
+    def _player(self, app_id: str) -> None:
+        """A browser the services open in, or Better xCloud."""
+        info = self.win.info(app_id)
+        actions = []
+        if info.state == versions.UPDATE:
+            actions.append((update_words(info), lambda: self.win.start_updates([app_id])))
+        if app_id == streaming.BETTER_XCLOUD:
+            text = "A free add-on for Xbox Cloud Gaming in Chromium. Deckhand keeps it up to date by itself."
+            actions.append(("Look for a newer one", self._update_better_xcloud))
+        else:
+            text = "From Flathub. The cloud services open in it, each with its own sign-in."
+            actions.append(("Uninstall", lambda: self.win.uninstall_flatpak(app_id)))
+        actions.append(("Close", None))
+        danger = tuple(i for i, (t, _f) in enumerate(actions) if t == "Uninstall")
+        choice = Sheet.ask(self, info.name, text, tuple(t for t, _f in actions),
+                           primary=0 if 0 not in danger else len(actions) - 1, danger=danger, icon=app_picture(app_id),
+                           facts=facts(info))
+        if 0 <= choice < len(actions) and actions[choice][1] is not None:
+            actions[choice][1]()
+
+    def _look(self, svc: streaming.Service, state: str = "out") -> dict:
+        """How a service's dialog looks: its picture, and its versions when it's an app of its own."""
+        info = self.win.info(svc.id)
+        tiles = facts(info, steam_fact(state)) if info.state != versions.MISSING else ()
+        return {"icon": app_picture(svc.id) if versions.tracked(svc.id) else
+                logo_icon(svc.id, svc.name, svc.color).pixmap(128, 128).toImage(), "facts": tiles}
+
     def _activate(self, item: QListWidgetItem) -> None:
-        svc = streaming.service(item.data(Qt.ItemDataRole.UserRole))
-        if svc is None or self.win.busy_with("stream"):
+        key = item.data(Qt.ItemDataRole.UserRole)
+        svc = streaming.service(key)
+        if self.win.busy_with("stream"):
             return
+        if svc is None:
+            if versions.tracked(key or "") is not None:
+                self._player(key)
+            return
+        info = self.win.info(svc.id)
+        update = info.state == versions.UPDATE
         app = streaming.app_for(svc, self.win.paths)
         state = self.steam.get(app.id, "out") if app else "out"
         installed = self.installed or set()
@@ -116,7 +172,12 @@ class StreamingPage(Searchable):
             where = "is in your Steam library" if state == "in" else "was sent to Steam"
             text = f"{svc.name} {where}. Play it from there."
             if not xbox:
-                if Sheet.ask(self, svc.name, text, ("Remove it", "Close"), primary=1, danger=(0,)) == 0:
+                buttons = ((update_words(info),) if update else ()) + ("Remove it", "Close")
+                choice = Sheet.ask(self, svc.name, text, buttons, primary=0 if update else 1,
+                                   danger=(buttons.index("Remove it"),), **self._look(svc, state))
+                if update and choice == 0:
+                    self.win.start_updates([svc.id])
+                elif choice == buttons.index("Remove it"):
                     self.win.uninstall(app)
                 return
             bx = streaming.BETTER_XCLOUD in app.options
@@ -126,7 +187,8 @@ class StreamingPage(Searchable):
             choice = Sheet.ask(self, svc.name,
                                text + "\n\n" + self._bx_note(svc, installed, not bx)
                                + (f"\n\nBetter xCloud: {note}." if note else ""),
-                               tuple(buttons), primary=len(buttons) - 1, danger=(buttons.index("Remove it"),))
+                               tuple(buttons), primary=len(buttons) - 1, danger=(buttons.index("Remove it"),),
+                               **self._look(svc, state))
             picked = buttons[choice] if 0 <= choice < len(buttons) else ""
             if picked == toggle:
                 self.win.set_up_stream(svc, better_xcloud=not bx)
@@ -183,13 +245,17 @@ class StreamingPage(Searchable):
         removable = bool(own) and own in installed
         if removable:
             text += f"\n\nOr uninstall {streaming.app_name(own)} from the Deck."
-        buttons = ("Add to Steam", "Uninstall", "Cancel") if removable else ("Add to Steam", "Cancel")
+        buttons = (((update_words(info),) if update else ()) + ("Add to Steam", "Uninstall", "Cancel") if removable
+                   else ("Add to Steam", "Cancel"))
         choice = Sheet.ask(self, svc.name if removable else f"Add {svc.name} to Steam?", text, buttons, primary=0,
-                           danger=(1,) if removable else ())
-        if choice == 0:
+                           danger=(buttons.index("Uninstall"),) if removable else (), **self._look(svc))
+        picked = buttons[choice] if 0 <= choice < len(buttons) else ""
+        if picked == "Add to Steam":
             self.win.set_up_stream(svc)
-        elif removable and choice == 1:
+        elif picked == "Uninstall":
             self.win.uninstall_flatpak(own)
+        elif picked and picked != "Cancel":
+            self.win.start_updates([svc.id])
 
     def _ask_browser(self, svc: streaming.Service, installed: set[str], intro: str = "") -> str | None:
         """Which browser to install for a cloud service, when the Deck has none. "" if nothing needs asking (a browser

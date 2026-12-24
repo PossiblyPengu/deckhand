@@ -209,28 +209,31 @@ def nexus_shortcut_of_yours(roots=None, home: Path | None = None) -> int:
     return 0
 
 
-def status(a: Addon, home: Path | None = None, installed: set[str] | None = None) -> str:
-    """What's on the Deck. `installed`: Flatpak apps (None while they're still being read)."""
+def status(a: Addon, home: Path | None = None, installed: set[str] | None = None, version: str = "") -> str:
+    """What's on the Deck: "Installed (0.1.8)", "Installed" when its version isn't known, or "Not installed".
+    `installed`: Flatpak apps (None while they're still being read). `version`: the one it's known to be."""
     if a.app:
-        return "…" if installed is None else "Installed" if a.app in installed else "Not installed"
-    if a.id == "nexus":
-        return "Installed" if nexus_app(home) else "Not installed"
-    if a.id == "solstice":
-        return "Installed" if solstice_app(home) else "Not installed"
-    if a.id == "ge-proton":
+        here = None if installed is None else a.app in installed
+    elif a.id == "nexus":
+        here = nexus_app(home) is not None
+    elif a.id == "solstice":
+        here = solstice_app(home) is not None
+    elif a.id == "ge-proton":
         from . import proton
 
         have = proton.installed()
-        return f"Installed ({have[0]})" if have else "Not installed"
-    if a.id == "arcadia":
-        if not arcadia_app(home):
-            return "Not installed"
-        v = arcadia_version(home)
-        return f"Installed ({v})" if v else "Installed"
-    if a.id == "decky":
+        here, version = bool(have), have[0] if have else ""
+    elif a.id == "arcadia":
+        here = arcadia_app(home) is not None
+        version = version or (arcadia_version(home) if here else "")
+    elif a.id == "decky":
         v = decky_version(home)
-        return f"Installed ({v})" if v and v != "installed" else ("Installed" if v else "Not installed")
-    return "Not installed"
+        here, version = v is not None, v if v and v != "installed" else ""
+    else:
+        here = False
+    if here is None:
+        return "…"
+    return "Not installed" if not here else f"Installed ({version})" if version else "Installed"
 
 
 # ── Desktop Mode ─────────────────────────────────────────────────────────────

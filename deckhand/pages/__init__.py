@@ -13,6 +13,7 @@ from .start import StartPage
 from .stores import StoresPage
 from .streaming import StreamingPage
 from .update import UpdatePage
+from .updates import UpdatesPage
 
 __all__ = ["AddonsPage", "BrowserPage", "DonePage", "HomePage", "HubPage", "InstallPage", "InstalledPage", "PickPage",
-           "StartPage", "StoresPage", "StreamingPage", "UpdatePage"]
+           "StartPage", "StoresPage", "StreamingPage", "UpdatePage", "UpdatesPage"]

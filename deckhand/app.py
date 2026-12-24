@@ -27,14 +27,14 @@ from PyQt6.QtWidgets import (
 )
 
 from . import (__version__, addons, artwork, cleanup, core, protondb, saves, start, steamgriddb, stores, streaming,
-               theme, updater, updates)
+               theme, updater, updates, versions)
 from .nav import Nav
 from .pages import (AddonsPage, BrowserPage, DonePage, HomePage, HubPage, InstallPage, InstalledPage,
-                    PickPage, StartPage, StoresPage, StreamingPage, UpdatePage)
+                    PickPage, StartPage, StoresPage, StreamingPage, UpdatePage, UpdatesPage)
 from .pages.common import (LEFT_IN_STEAM, Page, REMOVE_IN_STEAM, ago, app_icon, close_steam_first,
                            count_names, ensure_app_icon, logo_icon, select_row)
-from .pages.threads import InstallThread, UpdateCheckThread, UpdateDownloadThread, UpdateRunThread, Worker
-from .widgets import CardDelegate, HintBar, Sheet, Toast, breakable
+from .pages.threads import InstallThread, UpdateCheckThread, UpdateRunThread, Worker
+from .widgets import CardDelegate, HintBar, Sheet, Toast, VersionsDelegate, breakable
 
 __all__ = ["MainWindow", "SingleInstance", "main", "app_icon", "ensure_app_icon", "logo_icon",
            "select_row"]
@@ -48,6 +48,10 @@ class MainWindow(QMainWindow):
         # Add-ons with an update out (what the last check found, until this run checks again).
         self.addon_updates: dict[str, updates.Found] = {
             f.id: f for f in updates.available(self.paths) if f.id != "deckhand"}
+        # What is on the Deck: id → version (as it was last time, until it has been read again: read_versions).
+        self.have: dict[str, str] = versions.last_seen(self.paths)
+        self.looked_up: set[str] = {"deckhand"}  # what a check in this window has asked about
+        self.read_again = self.closing = False
         self.library = core.Library(self.paths)  # bookkeeping only (ids, launch scripts, cleanup)
         self.installer_dirs: list[Path] | None = None  # None = Downloads, Desktop, SD/USB
         self.thread: InstallThread | None = None
@@ -56,9 +60,7 @@ class MainWindow(QMainWindow):
         self.current_installer: Path | None = None
         self.current_name = ""  # the name it's installed under ("" = guessed from the file name)
         self.update_info: updater.Update | None = None
-        self.update_dismissed = False
         self.update_check: UpdateCheckThread | None = None
-        self.update_again_timer: QTimer | None = None
         self.update_thread: QThread | None = None  # Deckhand's update, or Arcadia's and Deckhand's together
         self.workers: set[QThread] = set()
 
@@ -85,12 +87,13 @@ class MainWindow(QMainWindow):
         self.pick = PickPage(self)
         self.done = DonePage(self)
         self.updating = UpdatePage(self)
+        self.updates = UpdatesPage(self)
         self.installed = InstalledPage(self)
         self.stores = StoresPage(self)
         self.streaming = StreamingPage(self)
         self.addons = AddonsPage(self)
-        for p in (self.hub, self.start, self.home, self.browser, self.progress, self.pick, self.done, self.updating, self.installed,
-                  self.stores, self.streaming, self.addons):
+        for p in (self.hub, self.start, self.home, self.browser, self.progress, self.pick, self.done, self.updating, self.updates,
+                  self.installed, self.stores, self.streaming, self.addons):
             self.stack.addWidget(p)
 
         for lst in self.findChildren(QListWidget):
@@ -100,6 +103,9 @@ class MainWindow(QMainWindow):
             lst.setItemDelegate(CardDelegate(lst))
             lst.setMouseTracking(True)
             lst.setSpacing(2)
+        self.updates.list.setItemDelegate(VersionsDelegate(self.updates.list))
+        self.updating.list.setItemDelegate(CardDelegate(self.updating.list))
+        self.updates.list.setMouseTracking(True)
         self.nav = Nav(QApplication.instance(), self.on_action, busy=lambda: self.thread is not None) \
             if use_nav else None
         if self.nav is not None:
@@ -119,7 +125,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.check_leftovers)
         # Quiet jobs a moment after the window is up (kept so a test can stop them: they must not fire at random).
         self.startup_timers = []
-        for delay, job in ((3500, self.auto_add_self_to_steam), (2000, self.refresh_better_xcloud),
+        for delay, job in ((1200, self.read_versions), (3500, self.auto_add_self_to_steam),
+                           (2000, self.refresh_better_xcloud),
                            (2500, self.remove_left_shortcuts), (4000, self.refresh_app_art)):
             timer = QTimer(self)
             timer.setSingleShot(True)
@@ -129,7 +136,7 @@ class MainWindow(QMainWindow):
         if check_updates is None:
             check_updates = updater.self_path() is not None and not os.environ.get("DECKHAND_NO_UPDATE_CHECK")
         if check_updates:
-            self.check_for_updates(manual=False)
+            self.check_for_updates()
             # The add-ons' updates, and the background check that tells you about them when Deckhand is closed.
             for delay, job in ((4500, self.keep_update_timer), (6000, self.check_addon_updates)):
                 timer = QTimer(self)
@@ -152,6 +159,8 @@ class MainWindow(QMainWindow):
             return "addons"
         if page is self.installed:
             return "installed"
+        if page is self.updates:
+            return "updates"
         if page is self.updating:
             return None
         return "install"
@@ -206,17 +215,14 @@ class MainWindow(QMainWindow):
     def show_start(self) -> None:
         self.go(self.start)
 
-    def hide_banners(self) -> None:
-        for page in (self.hub, self.start, self.home):
-            page.banner.hide()
-
-    def open_addon(self, addon_id: str) -> None:
-        """The section that lists that add-on (Games or Tools), with it picked (A then opens it)."""
-        a = addons.addon(addon_id)
-        page = self.stores if a is not None and a.section == "stores" else self.addons
-        (self.show_stores if page is self.stores else self.show_addons)()
+    def open_addon(self, app_id: str) -> None:
+        """The section that lists that app (Games, Tools or Stream), with it picked (A then opens it)."""
+        t = versions.tracked(app_id)
+        page, show = {"stores": (self.stores, self.show_stores), "stream": (self.streaming, self.show_streaming)}.get(
+            t.section if t is not None else "", (self.addons, self.show_addons))
+        show()
         if self.stack.currentWidget() is page:
-            select_row(page.list, addon_id)
+            select_row(page.list, app_id)
 
     def page_list(self, direction: int) -> None:
         """L1 / R1: jump a screenful up (-1) or down (1) the list the controller is on, or else the page's list."""
@@ -640,9 +646,57 @@ class MainWindow(QMainWindow):
         if progress:
             w.progress.connect(progress)
         w.finished.connect(w.deleteLater)
-        w.finished.connect(lambda: self.workers.discard(w))
+        w.finished.connect(lambda: self._worker_over(w))
         self.workers.add(w)
         w.start()
+
+    def _worker_over(self, w: Worker) -> None:
+        self.workers.discard(w)
+        if w.kind == "versions" and self.read_again or w.kind in CHANGES_APPS:
+            self.read_versions()
+        if w.kind == "addon-updates":
+            self.show_versions()  # (its answer came while it still counted as checking)
+
+    # ── versions ─────────────────────────────────────────────────────────
+
+    def read_versions(self) -> None:
+        """Read which versions are on the Deck, in the background (apps update themselves, and Discover updates them)."""
+        if self.closing:
+            return
+        self.read_again = self.busy_with_quietly("versions")  # (something changed while they were being read)
+        if not self.read_again:
+            self.run_worker(lambda _s: versions.on_deck(self.paths), self.got_versions, lambda _m: None,
+                            kind="versions")
+
+    def got_versions(self, have: dict[str, str]) -> None:
+        if have != self.paths.state().get(versions.HERE):
+            self.paths.remember(**{versions.HERE: have})
+        # An update that is no longer one: the app went, or was updated from somewhere else.
+        over = [i for i, f in self.addon_updates.items() if i not in have or
+                (have[i] and have[i] != f.current and not updater.is_newer(f.latest, have[i]))]
+        for i in over:
+            del self.addon_updates[i]
+            updates.forget(self.paths, i)
+        if have == self.have and not over:
+            return
+        self.have = have
+        self.show_versions()
+
+    def show_versions(self) -> None:
+        """Something about versions changed: show it, on the page that is open."""
+        self.hub.refresh()
+        page = self.stack.currentWidget()
+        if page in (self.stores, self.addons, self.streaming, self.updates):
+            page.refresh()
+
+    def waiting(self) -> dict[str, str]:
+        """Everything with an update: id → its version, Deckhand first."""
+        out = {"deckhand": self.update_info.version} if self.update_info is not None else {}
+        return {**out, **{i: f.latest for i, f in self.addon_updates.items()}}
+
+    def info(self, app_id: str, state: dict | None = None) -> versions.Info:
+        """One app's versions: on the Deck, and the newest. `state`: the remembered state, when it's at hand."""
+        return versions.info(app_id, self.have, self.waiting(), self.paths.state() if state is None else state)
 
     def _write_art(self, app: core.App, icon_img: QImage | None) -> None:
         key = artwork.app_art_key(app.id)
@@ -1124,31 +1178,22 @@ class MainWindow(QMainWindow):
             return not self.busy_with_quietly("saves") and any(
                 saves.has_saves(a) for a in self.library.load() if a.kind == "program" and a.prefix)
 
-        items = [
-            (f"Updates ({len(self.waiting_updates())} waiting)" if self.waiting_updates() else "Check for updates",
-             self.show_updates),
-            ("Add Deckhand to Steam", self.add_self_to_steam),
-            ("Free up space", self.free_up_space),
-        ]
+        waiting = len(self.waiting())
+        deck = [(f"Updates ({waiting} ready)" if waiting else "Versions and updates", self.show_updates),
+                ("Free up space", self.free_up_space), ("Look for installers again", look_again)]
         if any_saves():
-            items.append(("Back up all saves", self.back_up_all_saves))
-        items += [
-            ("Remove duplicate shortcuts", self.remove_duplicates),
-            ("SteamGridDB art", self.steamgriddb_menu),
-        ]
+            deck.insert(2, ("Back up all saves", self.back_up_all_saves))
+        steam = [("Add Deckhand to Steam", self.add_self_to_steam),
+                 ("Remove duplicate shortcuts", self.remove_duplicates), ("SteamGridDB art", self.steamgriddb_menu)]
         if self._own_app_shortcuts():
-            items.append(("Refresh app art", self.refresh_app_art_now))
-        items += [
-            ("Look for installers again", look_again),
-            ("Light look" if theme.SCHEME == "dusk" else "Dark look", self.switch_look),
-            ("Turn off update notifications" if updates.enabled(self.paths) else "Turn on update notifications",
-             self.toggle_update_notifications),
-            ("About", about),
-            ("Uninstall Deckhand", self.uninstall_self),
-            ("Quit Deckhand", self.close),
-            ("Close", None),
-        ]
-        choice = Sheet.ask(self, "Menu", "", tuple(t for t, _ in items), primary=len(items) - 1)
+            steam.append(("Refresh app art", self.refresh_app_art_now))
+        own = [("Light look" if theme.SCHEME == "dusk" else "Dark look", self.switch_look),
+               ("Turn off notifications" if updates.enabled(self.paths) else "Turn on notifications",
+                self.toggle_update_notifications),
+               ("About", about), ("Uninstall Deckhand", self.uninstall_self), ("Quit Deckhand", self.close)]
+        items = [*deck, *steam, *own, ("Close", None)]
+        choice = Sheet.ask(self, "Menu", "", tuple(t for t, _ in items), primary=0,
+                           groups=(("Your Deck", len(deck)), ("Steam", len(steam)), ("Deckhand", len(own))))
         if 0 <= choice < len(items) and items[choice][1] is not None:
             items[choice][1]()
 
@@ -1511,25 +1556,20 @@ class MainWindow(QMainWindow):
 
     # ── updates ──────────────────────────────────────────────────────────
 
-    def check_for_updates(self, manual: bool) -> None:
-        if manual and updater.self_path() is None:
-            Sheet.ask(self, "Updates", updater.why_no_self_update(), ("Close",))
-            return
+    def check_for_updates(self) -> None:
+        """Look for a newer Deckhand (the apps' updates: check_addon_updates)."""
         if self.update_check is not None:
             return
-        if manual:
-            self.flash("Checking for updates…")
         t = UpdateCheckThread()
-        t.result.connect(lambda u, online: self.on_update_checked(u, manual, online))
+        t.result.connect(self.on_update_checked)
         t.finished.connect(t.deleteLater)
-        t.finished.connect(lambda: setattr(self, "update_check", None))
+        t.finished.connect(self._update_check_over)
         self.update_check = t
         t.start()
 
-    def waiting_updates(self) -> list[tuple[str, str]]:
-        """Everything with an update: (id, "Name version"), Deckhand first."""
-        out = [("deckhand", f"Deckhand {self.update_info.version}")] if self.update_info is not None else []
-        return out + [(f.id, f.text) for f in self.addon_updates.values()]
+    def _update_check_over(self) -> None:
+        self.update_check = None
+        self.show_versions()
 
     def updates_checked_line(self) -> str:
         """When the update list was last checked, from the time every check keeps in state; "" before any."""
@@ -1540,101 +1580,44 @@ class MainWindow(QMainWindow):
         return f"Checked {ago(at)}" if at > 0 else ""
 
     def updates_checking(self) -> bool:
-        return self.update_check is not None or any(getattr(w, "kind", "") == "addon-updates"
-                                                   for w in self.workers)
+        return self.update_check is not None or self.busy_with_quietly("addon-updates")
 
     def check_updates_again(self) -> None:
-        """Check again in ☰ Menu → Updates: shows "Checking…" until the answer is in, then the list again."""
-        if self.update_again_timer is not None and self.update_again_timer.isActive():
+        """Updates → Check again: the page says "Checking…" until the answer is in."""
+        if self.updates_checking():
             return
-        busy = self.flash("Checking…", ms=60_000)
-        self.check_for_updates(manual=False)
+        if updater.self_path() is not None:
+            self.check_for_updates()
+        self.looked_up |= set(self.have)
         self.check_addon_updates()
+        self.show_versions()
 
-        def checked() -> None:
-            self.toast.dismiss(busy)
-            self.show_updates(after_check=True)
-
-        if not self.updates_checking():
-            checked()
+    def show_updates(self) -> None:
+        """What is on the Deck in which version, and the newest of each: checked again when that was a while ago."""
+        if self.must_stay():
             return
-        timer = QTimer(self)
-        timer.setInterval(100)
-
-        def poll() -> None:
-            if self.updates_checking():
-                return
-            timer.stop()
-            self.update_again_timer = None
-            checked()
-
-        timer.timeout.connect(poll)
-        self.update_again_timer = timer
-        timer.start()
-
-    def ask_up_to_date(self) -> None:
-        line = self.updates_checked_line()
-        text = f"Deckhand {__version__} is the latest version." + (f"\n\n{line}" if line else "")
-        if Sheet.ask(self, "You're up to date", text, ("Check again", "Close"), primary=1) == 0:
+        self.go(self.updates)
+        try:
+            at = float(self.paths.state().get("updates_checked_at") or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        age = time.time() - at
+        infos = [i for i in self.updates.infos() if not i.failed]
+        # (Something set up since the last check isn't known of yet; and what wasn't offered then may be now.)
+        new = {i.id for i in infos if i.state == versions.UNKNOWN} - self.looked_up
+        if age > CHECK_AGAIN_AFTER or new or age > 300 and any(i.state == versions.LATER for i in infos):
             self.check_updates_again()
 
-    def show_updates(self, after_check: bool = False) -> None:
-        """Menu → Updates: what has an update, in one place. Deckhand and the add-ons it can update itself (Arcadia,
-        Nexus Launcher, Solstice, GE-Proton) update from here — the one that is waiting, or all of them, one after
-        another — and Decky Loader opens Tools, where its Update button is. With nothing waiting, it checks."""
-        waiting = self.waiting_updates()
-        if not waiting:
-            if after_check:
-                self.ask_up_to_date()
-            else:
-                self.check_for_updates(manual=True)
-                self.check_addon_updates()
-            return
-        ids = [i for i, _text in waiting]
-        itself = [i for i in updates.RUN_ORDER if i in ids]
-        rest = [(i, text) for i, text in waiting if i not in updates.SELF_UPDATES]
-        buttons: list[str] = []
-        if len(itself) == 1:
-            buttons.append(f"Update {updates.NAMES[itself[0]]}")
-        elif itself:
-            buttons.append(f"Update all ({len(itself)})")
-        buttons += [text for _i, text in rest]
-        buttons += ["Check again", "Close"]
-        names = "\n".join(f"• {text}" for _id, text in waiting)
-        text = f"Waiting:\n{names}"
-        line = self.updates_checked_line()
-        if line:
-            text += f"\n\n{line}"
-        text += "\n\nPick one to update it."
-        choice = Sheet.ask(self, "Updates", text, tuple(buttons), primary=0)
-        if choice < 0 or choice >= len(buttons) - 1:
-            return
-        if choice == len(buttons) - 2:  # Check again
-            self.check_updates_again()
-        elif itself and choice == 0:
-            if itself == ["deckhand"]:
-                self.start_update()
-            else:
-                self.start_updates(itself)
-        else:
-            self.open_addon(rest[choice - (1 if itself else 0)][0])
+    def update_all(self) -> None:
+        self.start_updates(list(self.waiting()))
 
-    def on_update_checked(self, update: updater.Update | None, manual: bool, online: bool = True) -> None:
+    def on_update_checked(self, update: updater.Update | None, online: bool = True) -> None:
         if update is not None:
             self.update_info = update
-            if manual or not self.update_dismissed:
-                self.home.show_banner(update)
-                self.hub.show_banner(update)
-                self.start.show_banner(update)
-            if manual and Sheet.ask(self, f"Deckhand {update.version} is available",
-                                    (update.notes + "\n\n" if update.notes else "") + f"You have {__version__}.",
-                                    ("Update now", "Later")) == 0:
-                self.start_update()
-        elif manual and not online:
-            Sheet.ask(self, "Couldn't check for updates", "GitHub couldn't be reached. Check that the Deck is "
-                      "online and try again.", ("Close",))
-        elif manual:
-            self.ask_up_to_date()
+        if update is not None or online:
+            versions.remember_newest(self.paths, {"deckhand": update.version if update is not None else __version__})
+        else:
+            versions.remember_newest(self.paths, {}, {"deckhand": "GitHub couldn't be reached"})
 
     def remove_left_shortcuts(self) -> None:
         """Shortcuts left in Steam by uninstalls while it was open go now, if Steam is closed (core.PENDING_REMOVALS)."""
@@ -1655,31 +1638,42 @@ class MainWindow(QMainWindow):
     def check_addon_updates(self) -> None:
         if any(getattr(w, "kind", "") == "addon-updates" for w in self.workers):
             return
-        # (Deckhand's own update has its banner: check_for_updates.)
-        self.run_worker(lambda _s: updates.check(self.paths, deckhand_sources=[]), self.got_addon_updates,
-                        lambda _m: None, kind="addon-updates")
+        # (Deckhand's own update: check_for_updates.)
+        def look(_s) -> tuple[list[updates.Found], updates.Report]:
+            report = updates.Report()
+            found = updates.check(self.paths, deckhand_sources=[], report=report, flathub=True)
+            for told in (report.newest, report.failed):
+                told.pop("deckhand", None)
+            return found, report
 
-    def got_addon_updates(self, found: list) -> None:
+        self.run_worker(look, lambda got: self.got_addon_updates(*got), lambda _m: self.show_versions(),
+                        kind="addon-updates")
+
+    def got_addon_updates(self, found: list, report: updates.Report | None = None) -> None:
+        # What couldn't be looked up this time keeps the update that was known.
+        missed = report.failed if report is not None else {}
+        found = found + [f for i, f in self.addon_updates.items() if i in missed and all(g.id != i for g in found)]
         mine = [f for f in updates.available(self.paths) if f.id == "deckhand"]
-        updates.remember(self.paths, mine + found)
+        updates.remember(self.paths, mine + found, report)
         self.addon_updates = {f.id: f for f in found}
-        self.hub.refresh()
-        if self.stack.currentWidget() in (self.addons, self.stores):
-            self.stack.currentWidget().refresh()
+        self.have = {**{f.id: f.current for f in found}, **self.have}  # (found before the versions were read)
+        self.show_versions()
 
         def tell(title: str, _body: str) -> bool:
-            where = found[0].where if len(found) == 1 else "Games and Tools"
-            self.flash(f"{title} · update it in {where}", 8000)
+            self.flash(f"{title} · see Updates on the home screen", 8000)
             return True
 
         updates.notify(self.paths, found, tell)  # (each version once, here or by the background check)
 
-    def addon_updated(self, addon_id: str) -> None:
-        """An add-on was just updated (or installed fresh): it's no longer waiting."""
+    def addon_updated(self, addon_id: str, version: str = "") -> None:
+        """An app was just updated (or installed fresh): it's no longer waiting."""
         addons.remember_updated(self.paths, addon_id)
+        if version:
+            self.have = {**self.have, addon_id: version}
+            versions.remember_newest(self.paths, {addon_id: version})
         if self.addon_updates.pop(addon_id, None) is not None:
             updates.forget(self.paths, addon_id)
-            self.hub.refresh()
+        self.show_versions()
 
     def toggle_update_notifications(self) -> None:
         on = not updates.enabled(self.paths)
@@ -1688,52 +1682,33 @@ class MainWindow(QMainWindow):
         self.flash("Update notifications on: Deckhand checks every few hours and tells you, in Game Mode too" if on
                    else "Update notifications off. Games and Tools still show updates when you open them", 6000)
 
-    def start_update(self) -> None:
-        target = updater.self_path()
-        if self.update_info is None or target is None or self.update_thread is not None:
-            return
-        if self.thread is not None or self.pending is not None:
-            Sheet.ask(self, "Finish the install first", "Deckhand can update once the current install is "
-                      "done.", ("Close",))
-            return
-        self.updating.reset(self.update_info)
-        self.go(self.updating)
-        t = UpdateDownloadThread(self.update_info, target)
-        t.progress.connect(self.updating.on_progress)
-        t.done.connect(self.on_update_installed)
-        t.failed.connect(self.on_update_failed)
-        t.finished.connect(t.deleteLater)
-        t.finished.connect(lambda: setattr(self, "update_thread", None))
-        self.update_thread = t
-        t.start()
-
     def start_updates(self, parts: list[str]) -> None:
-        """Menu → Updates: update Deckhand and/or the add-ons it updates itself (Arcadia, Nexus Launcher, Solstice,
-        GE-Proton), one after another on the update page. Deckhand goes last: it restarts once, when they are all
-        done."""
-        parts = [p for p in updates.RUN_ORDER if p in parts and (p == "deckhand" or p in self.addon_updates)]
-        if "deckhand" in parts and (self.update_info is None or updater.self_path() is None):
+        """Update Deckhand and/or the apps it updates itself, one after another on the update page. Deckhand goes last:
+        it restarts once, when they are all done."""
+        waiting = self.waiting()
+        parts = [p for p in updates.run_order(parts) if p in waiting]
+        if "deckhand" in parts and updater.self_path() is None:
             parts.remove("deckhand")
         if not parts or self.update_thread is not None:
             return
-        if parts == ["deckhand"]:
-            self.start_update()
-            return
         if self.thread is not None or self.pending is not None:
-            Sheet.ask(self, "Finish the install first", "Deckhand can update once the current install is "
-                      "done.", ("Close",))
+            Sheet.ask(self, "Finish the install first", "Updates can start once the current install is done.",
+                      ("Close",))
             return
         update = self.update_info if "deckhand" in parts else None
-        versions = {p: (update.version if p == "deckhand" else self.addon_updates[p].latest) for p in parts}
-        self.updating.reset_run(versions, notes=update.notes if update is not None else "")
+        state = self.paths.state()
+        self.updating.reset([self.info(p, state) for p in parts], update.notes if update is not None else "")
         self.go(self.updating)
-        target = updater.self_path() if update is not None else None
-        self._start_update_run(UpdateRunThread(parts, update, target, self.paths))
+        self._start_update_run(UpdateRunThread(parts, update, updater.self_path() if update is not None else None,
+                                               self.paths))
 
     def _start_update_run(self, t: UpdateRunThread) -> None:
+        t.part.connect(self.updating.on_part)
+        t.part_done.connect(self.updating.on_part_done)
         t.phase.connect(self.updating.on_phase)
         t.status.connect(self.updating.on_status)
         t.progress.connect(self.updating.on_progress)
+        t.percent.connect(self.updating.on_percent)
         t.done.connect(self.on_update_run_done)
         t.finished.connect(t.deleteLater)
         t.finished.connect(lambda: setattr(self, "update_thread", None))
@@ -1746,48 +1721,34 @@ class MainWindow(QMainWindow):
             self.updating.status.setText("Cancelling…")
             self.update_thread.requestInterruption()
         else:
-            self.go_home()
+            self.go(self.updates)
 
-    def on_update_installed(self) -> None:
-        self.update_info = None  # (no longer waiting; the restart brings the new version)
-        self.hide_banners()
-        self.updating.on_done()
-
-    def on_update_failed(self, message: str) -> None:
-        self.go_home()
-        if message:
-            Sheet.ask(self, "Update failed", f"{message}\n\nDeckhand wasn't changed.", ("Close",))
-        else:
-            self.flash("Update cancelled")
+    # Where the version of an app Deckhand downloads itself is noted, and what the download log calls it.
+    DOWNLOADED = {"arcadia": ("arcadia_version", "Arcadia"), "nexus": ("nexus_version", "Nexus Launcher"),
+                  "solstice": ("solstice_version", "Solstice"), "ge-proton": ("", "GE-Proton")}
 
     def on_update_run_done(self, result) -> None:
-        """Menu → Updates' run is over: its afterwards, and the page says what went in and which ones failed.
-        Deckhand restarts once, when they are all done."""
+        """The run is over: its afterwards, and the page says what went in and which ones failed."""
         for part, got in result.parts.items():
             if not got.version:
                 continue
-            if part == "arcadia":
-                self.paths.remember(arcadia_version=got.version)
-                self.addon_updated("arcadia")
-                core.record_download(self.paths, "Arcadia", got.version, got.info)
-            elif part == "nexus":
-                self.paths.remember(nexus_version=got.version)
-                self.addon_updated("nexus")
-                core.record_download(self.paths, "Nexus Launcher", got.version, got.info)
-            elif part == "solstice":
-                self.paths.remember(solstice_version=got.version)
-                self.addon_updated("solstice")
-                core.record_download(self.paths, "Solstice", got.version, got.info)
-            elif part == "ge-proton":
-                self.addon_updated("ge-proton")
-                core.record_download(self.paths, "GE-Proton", got.version, got.info)
+            if part == "deckhand":  # (no longer waiting; the restart brings the new version)
+                self.update_info = None
+                updates.forget(self.paths, "deckhand")
+                continue
+            if part in self.DOWNLOADED:
+                key, called = self.DOWNLOADED[part]
+                if key:
+                    self.paths.remember(**{key: got.version})
+                core.record_download(self.paths, called, got.version, got.info)
+            else:
+                self.stores.installed = self.streaming.installed = self.addons.installed = None  # (read again)
+            self.addon_updated(part, got.version)
             if got.app is not None:
                 self._write_art(got.app, artwork.load_icon(got.app.icon))
-        if result.parts.get("deckhand") is not None and result.parts["deckhand"].version:
-            self.update_info = None
-            self.hide_banners()
+        self.read_versions()
         if result.cancelled:
-            self.go_home()
+            self.go(self.updates)
             done = [updates.label(p, g.version) for p, g in result.parts.items() if g.version]
             self.flash("Update cancelled" + (f" — {updates.joined(done)} {'was' if len(done) == 1 else 'were'} "
                                              "updated" if done else ""))
@@ -2019,6 +1980,7 @@ class MainWindow(QMainWindow):
                          "from Installed programs.", ("Stay", "Quit"), primary=0) != 1:
                 event.ignore()
                 return
+        self.closing = True
         # Let background jobs (adding to Steam, uninstalling, updating) finish: a QThread destroyed
         # mid-run takes the whole app down with it.
         if self.update_thread is not None:
@@ -2038,7 +2000,10 @@ class MainWindow(QMainWindow):
 # archive leads to an install; the others check what's installed, look for updates, rewrite launchers, fetch art or
 # update Steam's shortcuts). Anything else — another install, an uninstall, a fix — makes it wait.
 ALONGSIDE_INSTALL = frozenset({"unpack", "flatpaks", "store-flatpaks", "addon-flatpaks", "addon-updates", "launchers",
-                               "art", "better-xcloud", "leftovers", "steam", "protondb"})
+                               "art", "better-xcloud", "leftovers", "steam", "protondb", "versions"})
+# Background jobs after which other apps, or other versions of them, are on the Deck.
+CHANGES_APPS = frozenset({"addon", "store", "stream", "uninstall", "better-xcloud"})
+CHECK_AGAIN_AFTER = 3600.0  # seconds: opening the Updates page checks again when the last check is older
 
 
 def update_better_xcloud_cli(force: bool = False, out=print, fetch=None) -> int:

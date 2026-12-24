@@ -1,21 +1,12 @@
-"""The UpdatePage."""
+"""The UpdatePage: an update run while it goes, a row for each app with what it goes from and to."""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QHBoxLayout, QProgressBar, QVBoxLayout
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
 
-from .. import core, updates, updater
-from ..widgets import button, label
-from .common import PAGE_MARGINS, Page
-
-
-def _download_text(part: str, version: str) -> str:
-    """The words while this part's download is the one going on."""
-    if part == "deckhand":
-        return "Downloading…"
-    if part == "ge-proton":
-        return f"Downloading {updates.label(part, version)}…"  # ("Downloading GE-Proton10-30…")
-    return f"Downloading {updates.NAMES[part]}…"
+from .. import core, updates, versions
+from ..widgets import SUB_ROLE, VERSION_ROLE, button, label
+from .common import PAGE_MARGINS, Page, app_row_icon, page_header, select_row, set_pill
 
 
 class UpdatePage(Page):
@@ -26,118 +17,121 @@ class UpdatePage(Page):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(*PAGE_MARGINS)
         lay.setSpacing(14)
-        self.heading = label("", "h1")
-        lay.addWidget(self.heading)
-        self.notes = label("", "dim")
+        self.cancel_btn = button("Cancel", "danger", self.back)
+        self.later_btn = button("Later", "", self.back)
+        self.restart_btn = button("Restart Deckhand", "primary", self._finish)
+        self.what, self.notes = page_header(lay, "updates", "Updating", "…"), label("", "dim")
+        self.heading = self.findChild(QLabel, "h1")
+        self.notes.setMaximumHeight(110)
         lay.addWidget(self.notes)
-        lay.addStretch(1)
-        self.status = label("", "status")
-        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.status)
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(44, 44))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # (nothing to pick: it shows how far they are)
+        self.list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        lay.addWidget(self.list, 1)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         lay.addWidget(self.bar)
-        lay.addStretch(1)
         row = QHBoxLayout()
-        row.addStretch(1)
-        self.cancel_btn = button("Cancel", "danger", self.back)
-        row.addWidget(self.cancel_btn)
-        self.restart_btn = button("Restart Deckhand", "primary", self._finish)
-        self.restart_btn.setMinimumWidth(260)
-        row.addWidget(self.restart_btn)
-        row.addStretch(1)
+        row.setSpacing(12)
+        self.status = label("", "status")
+        row.addWidget(self.status, 1)
+        for b in (self.cancel_btn, self.later_btn, self.restart_btn):
+            row.addWidget(b)
         lay.addLayout(row)
         self.finished = False
         self.deckhand_updated = False
-        self.parts: dict[str, str] = {}  # id → its version, for what this run updates (in the page's order)
+        self.current = ""  # (the app being updated right now)
+        self.parts: dict[str, versions.Info] = {}  # id → its versions, for what this run updates, in its order
 
-    def _reset(self, heading: str, notes: str, status: str) -> None:
-        self.finished = False
-        self.deckhand_updated = False
-        self.heading.setText(heading)
+    def reset(self, parts: list[versions.Info], notes: str = "") -> None:
+        """A run starts. `notes`: what's new in Deckhand, when it's one of them."""
+        self.finished = self.deckhand_updated = False
+        self.parts = {i.id: i for i in parts}
+        self.current = ""
+        names = [i.name for i in parts]
+        self.heading.setText("Updating")
+        self.what.setText(updates.joined(names) if len(names) < 4 else f"{len(names)} apps, one after another")
         self.notes.setText(notes)
-        self.notes.setVisible(bool(notes))
-        self.status.setText(status)
-        self.xfer = core.Transfer(status)
-        self.bar.setRange(0, 0)
+        self.notes.setVisible(bool(notes) and len(parts) == 1)
+        self.list.clear()
+        for i in parts:
+            it = QListWidgetItem(app_row_icon(i.id), f"{i.name}\n{i.line}")
+            it.setData(Qt.ItemDataRole.UserRole, i.id)
+            it.setData(SUB_ROLE, "Last, as it restarts then" if i.id == "deckhand" and len(parts) > 1 else "")
+            it.setData(VERSION_ROLE, (i.line, "", ""))
+            set_pill(it, "Waiting")
+            self.list.addItem(it)
+        self.on_phase("Starting…")
         self.bar.show()
         self.cancel_btn.show()
         self.cancel_btn.setEnabled(True)
-        self.restart_btn.setText("Restart Deckhand")
         self.restart_btn.hide()
+        self.later_btn.hide()
 
-    def reset(self, update: updater.Update) -> None:
-        """Deckhand's own update (its banner, or Menu → Updates when only it has one)."""
-        self.parts = {"deckhand": update.version}
-        self._reset(f"Updating to Deckhand {update.version}", update.notes, "Downloading…")
+    def _item(self, part: str) -> QListWidgetItem | None:
+        return next((self.list.item(i) for i in range(self.list.count())
+                     if self.list.item(i).data(Qt.ItemDataRole.UserRole) == part), None)
 
-    def reset_run(self, parts: dict[str, str], notes: str = "") -> None:
-        """Menu → Updates' run: the parts it updates (Deckhand, Arcadia, Nexus Launcher, Solstice, GE-Proton), one
-        after the other. `notes`: Deckhand's, when it's one of them."""
-        self.parts = {p: parts[p] for p in updates.SELF_UPDATES if p in parts}
-        labels = [updates.label(p, v) for p, v in self.parts.items()]
-        first = next(p for p in updates.RUN_ORDER if p in self.parts)
-        self._reset(f"Updating to {updates.joined(labels)}", notes if "deckhand" in self.parts else "",
-                    _download_text(first, self.parts[first]))
+    def on_part(self, part: str) -> None:
+        self.current = part
+        it = self._item(part)
+        if it is not None:
+            set_pill(it, "Updating…", "busy")
+            self.list.scrollToItem(it)
+
+    def on_part_done(self, part: str, got) -> None:
+        it = self._item(part)
+        if it is None:
+            return
+        set_pill(it, "Failed" if got.error else "Updated", "todo" if got.error else "done")
+        if got.error:
+            it.setData(SUB_ROLE, got.error.partition("\n")[0])
+        elif part == "deckhand":
+            it.setData(SUB_ROLE, "Restart Deckhand to use it")
 
     def on_phase(self, text: str) -> None:
         """The next download starts: progress is counted from its start again."""
         self.xfer = core.Transfer(text)
-        self.status.setText(text)
-        self.bar.setRange(0, 0)
+        self.on_status(text)
 
     def on_status(self, text: str) -> None:
         """Something other than bytes moving ("Adding Arcadia to Steam…"): the bar is busy, not a percentage."""
-        self.status.setText(text)
+        if self.cancel_btn.isEnabled():  # ("Cancelling…" stays)
+            self.status.setText(text)
         self.bar.setRange(0, 0)
 
     def on_progress(self, done: int, total: int) -> None:
         if total:
-            self.bar.setRange(0, 1000)
-            self.bar.setValue(int(done * 1000 / total))
-            self.status.setText(self.xfer.text(done, total))
-        else:
+            self.on_percent(done * 100 / total, self.xfer.text(done, total))
+        elif self.cancel_btn.isEnabled():
             self.status.setText(self.xfer.text(done))
 
-    def on_done(self) -> None:
-        """Deckhand alone is in: all that is left is to restart."""
-        self.finished = True
-        self.deckhand_updated = True
-        self.heading.setText(f"Updated to Deckhand {self.parts.get('deckhand', '')}")
-        self.bar.setRange(0, 1)
-        self.bar.setValue(1)
-        self.status.setText("✓  Update installed. Restart to use the new version.")
-        self.cancel_btn.hide()
-        self.restart_btn.show()
-        self.restart_btn.setFocus()
-        self.win.update_hints()
+    def on_percent(self, pct: float, text: str = "") -> None:
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(int(pct * 10))
+        if self.cancel_btn.isEnabled():
+            self.status.setText(text or f"Updating {versions.name(self.current)}…  {int(pct)}%")
 
     def on_run_done(self, result) -> None:
-        """Menu → Updates' run is over: what went in, which ones failed, and one restart when Deckhand was updated."""
+        """The run is over: what went in, which ones failed, and one restart when Deckhand was updated."""
         self.finished = True
-        done = {p: updates.label(p, result.parts[p].version) for p in self.parts
-                if p in result.parts and result.parts[p].version}
-        self.deckhand_updated = "deckhand" in done
-        lines: list[str] = []
-        failed = False
-        for part in updates.RUN_ORDER:
-            if part not in self.parts:
-                continue
-            if part in done:
-                lines.append(f"✓  Deckhand {self.parts['deckhand']} updated. Restart Deckhand to use the new version."
-                             if part == "deckhand" else f"✓  {done[part]} updated")
-            elif part in result.parts and result.parts[part].error:
-                failed = True
-                lines.append(f"✗  {updates.NAMES[part]} failed: {result.parts[part].error}")
-        updated = [done[p] for p in updates.SELF_UPDATES if p in done]
-        self.heading.setText(f"Updated to {updates.joined(updated)}" if updated else "Update failed")
-        self.status.setText("\n".join(lines))
-        if failed:
-            self.bar.hide()
-        else:
-            self.bar.setRange(0, 1)
-            self.bar.setValue(1)
+        done = [updates.label(p, result.parts[p].version if p in result.parts else "") for p in self.parts
+                if p in result.parts and result.parts[p].version]
+        failed = [versions.name(p) for p in self.parts if p in result.parts and result.parts[p].error]
+        self.deckhand_updated = "deckhand" in result.parts and bool(result.parts["deckhand"].version)
+        said = f"{updates.joined(done) if len(done) < 4 else f'{len(done)} apps'} updated" if done else ""
+        lost = f"{updates.joined(failed)} couldn't be updated" if failed else ""
+        self.heading.setText("Updated" if done else "Update failed")
+        self.what.setText("  ·  ".join(t for t in (said, lost) if t))
+        self.status.setText("Restart Deckhand to use the new version." if self.deckhand_updated else
+                            "What failed is still as it was." if failed else "All done.")
+        self.bar.setRange(0, 1)
+        self.bar.setValue(1)
+        self.bar.setVisible(not failed)
         self.cancel_btn.hide()
+        self.later_btn.setVisible(self.deckhand_updated)
         self.restart_btn.setText("Restart Deckhand" if self.deckhand_updated else "Done")
         self.restart_btn.show()
         self.restart_btn.setFocus()
@@ -147,9 +141,10 @@ class UpdatePage(Page):
         if self.deckhand_updated:
             self.win.restart_after_update()
         else:
-            self.win.go_home()
+            self.win.go(self.win.updates)
 
     def enter(self) -> None:
+        select_row(self.list, self.current)
         (self.restart_btn if self.finished else self.cancel_btn).setFocus()
 
     def hints(self):
@@ -158,6 +153,6 @@ class UpdatePage(Page):
 
     def back(self) -> None:
         if self.finished:
-            self.win.go_home()
+            self.win.go(self.win.updates)
         else:
             self.win.cancel_update()

@@ -51,6 +51,7 @@ QPushButton:pressed {{ background: {ACCENT_DARK}; color: {ON_ACCENT}; }}
 QPushButton:disabled {{ color: {MUTED}; }}
 QPushButton#primary {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
 QPushButton#primary:hover {{ background: {ACCENT_SOFT}; border-color: {ACCENT_HI}; }}
+QPushButton#small {{ font-size: 17px; padding: 4px 20px; min-height: 30px; border-radius: 22px; }}
 QPushButton#play {{ background: {GREEN}; border-color: {GREEN}; color: {ON_GREEN}; font-size: 22px; font-weight: 800; }}
 QPushButton#play:hover {{ background: {GREEN_HI}; border-color: {GREEN_HI}; }}
 QPushButton#danger {{ color: {DANGER}; }}
@@ -59,7 +60,7 @@ QPushButton#key:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; co
 QPushButton#flat {{ background: transparent; border-color: transparent; color: {TEXT_DIM}; }}
 /* Where the controller is: the one solid accent button on screen, with a ring. The suggested button (#primary) is a
    soft tint with an accent outline until the controller is on it, so the two are never mistaken for each other. */
-QPushButton:focus, QPushButton#primary:focus, QPushButton#flat:focus, QPushButton#key:focus,
+QPushButton:focus, QPushButton#primary:focus, QPushButton#flat:focus, QPushButton#small:focus, QPushButton#key:focus,
 QPushButton#key:checked:focus {{ background: {ACCENT}; border-color: {TEXT}; color: {ON_ACCENT}; }}
 QPushButton#danger:focus {{ background: {DANGER}; border-color: {TEXT}; color: {ON_ACCENT if SCHEME == "dusk" else "#ffffff"}; }}
 QPushButton#play:focus {{ background: {GREEN_HI}; border-color: {TEXT}; color: {ON_GREEN}; }}

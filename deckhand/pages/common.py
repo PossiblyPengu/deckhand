@@ -8,7 +8,6 @@ from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -19,8 +18,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, artwork, core, theme, updater
-from ..widgets import HEADING_ROLE, ElideLabel, PILL_ROLE, TONE_ROLE, button, draw_glyph, label
+from .. import artwork, core, theme, versions
+from ..widgets import HEADING_ROLE, PILL_ROLE, SUB_ROLE, TONE_ROLE, VERSION_ROLE, draw_glyph, label
 
 if TYPE_CHECKING:
     from ..app import MainWindow
@@ -101,6 +100,42 @@ def set_pill(item: QListWidgetItem, text: str, tone: str = "todo") -> None:
     item.setData(TONE_ROLE, tone)
 
 
+def version_cell(info: versions.Info) -> tuple[str, str, str] | None:
+    """What a row says of an app's versions (VERSION_ROLE): "0.1.7 → 0.1.10" over "Update ready"."""
+    if not info.line:
+        return None
+    return info.line, info.words, {versions.UPDATE: "new", versions.MISSING: "muted"}.get(info.state, "")
+
+
+def set_versions(item: QListWidgetItem, info: versions.Info, sub: str) -> None:
+    """An app's versions on its row, and `sub` under its name. The item's text says them too, for a screen reader."""
+    item.setData(SUB_ROLE, sub)
+    cell = version_cell(info)
+    if cell is not None:
+        item.setData(VERSION_ROLE, cell)
+        item.setText(f"{item.text()}  ·  {info.line} ({info.words.lower()})")
+
+
+def facts(info: versions.Info, *more: tuple[str, str, str]) -> list[tuple[str, str, str]]:
+    """The tiles of an app's dialog: the version on the Deck, the newest there is, and `more`."""
+    here = info.have or ("Yes" if info.state != versions.MISSING else "No")
+    newest = {versions.UPDATE: "A newer build" if info.rebuilt else info.newest,
+              versions.ITSELF: "Updates itself"}.get(info.state) or info.newest or info.words or "Not known"
+    tone = "new" if info.state == versions.UPDATE else "" if info.newest else "muted"
+    return [("On this Deck", here, ""), ("Newest", newest, tone), *more]
+
+
+def steam_fact(state: str) -> tuple[str, str, str]:
+    """The tile that says whether it's in Steam. `state`: core.steam_state."""
+    return "Steam library", {"in": "Added", "sent": "Sent to Steam"}.get(state, "Not added"), "" if state in (
+        "in", "sent") else "muted"
+
+
+def update_words(info: versions.Info) -> str:
+    """An update button's label: "Update to 0.1.10", or "Update" when it has no number of its own."""
+    return f"Update to {info.newest}" if info.newest and not info.rebuilt else "Update"
+
+
 def select_row(lst: QListWidget, key: str) -> None:
     for i in range(lst.count()):
         if lst.item(i).data(Qt.ItemDataRole.UserRole) == key:
@@ -160,23 +195,36 @@ def logo_icon(key: str, name: str, color: str) -> QIcon:
     return QIcon(pixmap(img, 96, 96))
 
 
+def app_row_icon(app_id: str) -> QIcon:
+    """The picture of an app Deckhand looks after (versions.catalog), Deckhand's own too."""
+    t = versions.tracked(app_id)
+    return app_icon() if app_id == "deckhand" or t is None else logo_icon(app_id, t.name, t.color)
+
+
+def app_picture(app_id: str) -> QImage:
+    """The same, for the head of its dialog."""
+    return app_row_icon(app_id).pixmap(128, 128).toImage()
+
+
 def pixmap(img: QImage, w: int, h: int) -> QPixmap:
     return QPixmap.fromImage(img.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
                                         Qt.TransformationMode.SmoothTransformation))
 
 
-def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "") -> QLabel | None:
+def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "", *buttons: QWidget) -> QLabel | None:
     """A section page's heading: the section's badge (the same colour and picture as its card on the home screen), the
-    title and one line about it, so each page reads as the card you chose. Returns the line, to change it later."""
+    title and one line about it, so each page reads as the card you chose; `buttons` go at the right. Returns the line,
+    to change it later."""
     from ..widgets import Badge, label
     from .hub import SECTIONS
 
     keys = [k for k, *_ in SECTIONS]
     row = QHBoxLayout()
     row.setSpacing(20)
-    if section in keys:
-        i = keys.index(section)
-        badge = Badge(size=60, glyph=SECTIONS[i][2], color=theme.HUB_TINTS[i % len(theme.HUB_TINTS)])
+    if section in keys or section == "updates":
+        i = keys.index(section) if section in keys else 0
+        glyph = SECTIONS[i][2] if section in keys else "download"
+        badge = Badge(size=60, glyph=glyph, color=theme.HUB_TINTS[i % len(theme.HUB_TINTS)])
         badge.setObjectName(f"badge-{section}")
         row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
     words = QVBoxLayout()
@@ -187,6 +235,8 @@ def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "") 
         sub = label(subtitle, "dim")
         words.addWidget(sub)
     row.addLayout(words, 1)
+    for b in buttons:
+        row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
     lay.addLayout(row)
     return sub
 
@@ -222,34 +272,6 @@ class Page(QWidget):
 
     def scroll_area(self) -> QScrollArea | None:
         return self.findChild(QScrollArea)
-
-    def add_banner(self, lay: QVBoxLayout) -> None:
-        """The "new Deckhand is out" banner (on Start and Install)."""
-        self.banner = QFrame()
-        self.banner.setObjectName("banner")
-        self.banner.setStyleSheet(f"QFrame#banner {{ background: {theme.SURFACE}; border: 2px solid {theme.ACCENT};"
-                                  " border-radius: 22px; }")
-        b = QHBoxLayout(self.banner)
-        b.setContentsMargins(20, 10, 12, 10)
-        self.banner_text = ElideLabel(mode=Qt.TextElideMode.ElideRight)
-        b.addWidget(self.banner_text)
-        b.addStretch(1)
-        self.update_btn = button("Update now", "primary", lambda: self.win.start_update())
-        b.addWidget(self.update_btn)
-        b.addWidget(button("Later", slot=self.hide_banner))
-        self.banner.hide()
-        lay.addWidget(self.banner)
-
-    def show_banner(self, update: updater.Update) -> None:
-        self.banner_text.setText(f"Deckhand {update.version} is available  ·  you have {__version__}")
-        self.banner.show()
-
-    def hide_banner(self) -> None:
-        focused = self.banner.isAncestorOf(QApplication.focusWidget())
-        self.win.hide_banners()
-        self.win.update_dismissed = True
-        if focused:
-            self.enter()
 
     def show_progress(self, pct: int) -> None:
         """For pages with a `bar`: a percentage, -1 for busy, or None to hide it."""

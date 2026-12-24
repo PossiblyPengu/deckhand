@@ -14,6 +14,7 @@ import ssl
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -128,11 +129,21 @@ def from_release(api_url: str = RELEASE_API, page: str = RELEASES_PAGE) -> Updat
     return Update(data.get("tag_name", "0").lstrip("v"), assets[ASSET], sha, notes[:600], "release")
 
 
-def from_release_page(page: str = RELEASES_PAGE) -> Update | None:
-    """The latest release without GitHub's API, as get.sh gets it: <page>/latest leads to <page>/tag/v<version>, and
-    the files are under <page>/download/v<version>. (What's new isn't there.)"""
+def latest_tag(page: str) -> str:
+    """The newest release's tag without GitHub's API (and its hourly limit): <page>/latest leads to
+    <page>/tag/<tag>. `page`: a project's "https://github.com/<owner>/<name>/releases"."""
     with _open(f"{page}/latest", 8.0) as r:
-        tag = r.geturl().rstrip("/").rsplit("/", 1)[-1]
+        where = r.geturl().split("?")[0].rstrip("/")
+    head, _, tag = where.rpartition("/")
+    if not head.endswith("/tag") or not tag:
+        raise UpdateError("Couldn't tell the latest version from GitHub's releases page")
+    return urllib.parse.unquote(tag)
+
+
+def from_release_page(page: str = RELEASES_PAGE) -> Update | None:
+    """The latest release without GitHub's API, as get.sh gets it: its files are under <page>/download/v<version>.
+    (What's new isn't there.)"""
+    tag = latest_tag(page)
     if not re.fullmatch(r"v?\d+(\.\d+)*", tag):
         raise UpdateError("Couldn't tell the latest version from GitHub's releases page")
     files = f"{page}/download/{tag}"

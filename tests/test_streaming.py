@@ -62,7 +62,7 @@ class TestStreaming(FlatpakEnv):
         svc = streaming.service("xbox-cloud")
         app = streaming.set_up(svc, self.paths, roots=[self.steam])
         calls = self.calls()
-        self.assertIn("install --system -y --noninteractive flathub com.google.Chrome", calls)
+        self.assertIn("install --system -y flathub com.google.Chrome", calls)
         self.assertIn("override --user --filesystem=/run/udev:ro com.google.Chrome", calls)
         script = Path(app.launcher).read_text()
         self.assertIn("B=com.google.Chrome", script)
@@ -127,7 +127,7 @@ class TestStreaming(FlatpakEnv):
 
     def test_home_streaming_app(self):
         app = streaming.set_up(streaming.service("moonlight"), self.paths, roots=[self.steam])
-        self.assertIn("install --system -y --noninteractive flathub com.moonlight_stream.Moonlight", self.calls())
+        self.assertIn("install --system -y flathub com.moonlight_stream.Moonlight", self.calls())
         self.assertIn("exec flatpak run com.moonlight_stream.Moonlight", Path(app.launcher).read_text())
 
     def test_an_app_with_its_own_menu_entry_gets_no_second_one(self):
@@ -171,18 +171,18 @@ class TestStreaming(FlatpakEnv):
 
     def test_installs_system_wide_like_discover_or_falls_back_to_the_user(self):
         self.assertEqual(streaming.install_app("com.google.Chrome"), "system")
-        self.assertIn("install --system -y --noninteractive flathub com.google.Chrome", self.calls())
+        self.assertIn("install --system -y flathub com.google.Chrome", self.calls())
         self.assertFalse([c for c in self.calls() if "--user" in c and c.startswith("install")])
         os.environ["FAKE_FLATPAK_SYSTEM_DENIED"] = "1"
         lines = []
         self.assertEqual(streaming.install_app("com.moonlight_stream.Moonlight", lines.append), "user")
         self.assertIn("remote-add --user --if-not-exists flathub " + streaming.FLATHUB, self.calls())
-        self.assertIn("install --user -y --noninteractive flathub com.moonlight_stream.Moonlight", self.calls())
+        self.assertIn("install --user -y flathub com.moonlight_stream.Moonlight", self.calls())
         self.assertTrue(any("for this user instead" in line for line in lines))
         del os.environ["FAKE_FLATPAK_SYSTEM_DENIED"]
         os.environ["FAKE_FLATPAK_NO_SYSTEM"] = "1"  # no system-wide Flathub at all: straight to the user
         self.assertEqual(streaming.install_app("org.chromium.Chromium"), "user")
-        self.assertNotIn("install --system -y --noninteractive flathub org.chromium.Chromium", self.calls())
+        self.assertNotIn("install --system -y flathub org.chromium.Chromium", self.calls())
 
     def test_uninstall_removes_it_from_where_it_was_installed(self):
         streaming.install_app("com.google.Chrome")  # system-wide, like Discover
@@ -215,7 +215,7 @@ class TestStreaming(FlatpakEnv):
         self.flatpak_db.write_text("com.google.Chrome\n")
         svc = streaming.service("xbox-cloud")
         app = streaming.set_up(svc, self.paths, roots=[self.steam], better_xcloud=True, fetch=self._fake_bx)
-        self.assertIn("install --system -y --noninteractive flathub org.chromium.Chromium", self.calls())
+        self.assertIn("install --system -y flathub org.chromium.Chromium", self.calls())
         self.assertIn("override --user --filesystem=/run/udev:ro org.chromium.Chromium", self.calls())
         ext = streaming.better_xcloud_dir()
         manifest = json.loads((ext / "manifest.json").read_text())
@@ -387,7 +387,7 @@ class TestStreamingSignInAndLauncher(FlatpakEnv):
         svc = streaming.service("greenlight")
         self.assertEqual(svc.app, "io.github.unknownskl.greenlight")
         app = streaming.set_up(svc, self.paths, roots=[self.steam])
-        self.assertIn("install --system -y --noninteractive flathub io.github.unknownskl.greenlight", self.calls())
+        self.assertIn("install --system -y flathub io.github.unknownskl.greenlight", self.calls())
         self.assertIn("exec flatpak run io.github.unknownskl.greenlight", Path(app.launcher).read_text())
         self.assertTrue((Path(core.__file__).parent / "logos/greenlight.png").is_file())
 

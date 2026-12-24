@@ -9,11 +9,11 @@ from pathlib import Path
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
 
-from .. import addons, core, stores, streaming
-from ..widgets import Sheet, label
+from .. import addons, core, stores, streaming, versions
+from ..widgets import Sheet, StatusLine
 from .addons import AddonActions
-from .common import (page_header, PAGE_MARGINS, Searchable, STEAM_STATE, add_heading, keep_row, logo_icon, on_choose,
-                     set_pill)
+from .common import (page_header, PAGE_MARGINS, Searchable, STEAM_STATE, add_heading, app_picture, facts, keep_row,
+                     logo_icon, on_choose, set_pill, set_versions, steam_fact, update_words)
 
 
 class StoresPage(AddonActions, Searchable):
@@ -34,7 +34,7 @@ class StoresPage(AddonActions, Searchable):
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
         self.add_search(lay)
-        self.status = label("", "muted")
+        self.status = StatusLine()
         lay.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -76,7 +76,14 @@ class StoresPage(AddonActions, Searchable):
     def _store_item(self, s: stores.Store) -> QListWidgetItem:
         it = QListWidgetItem(logo_icon(s.id, s.name, s.color), self._text(s))
         it.setData(Qt.ItemDataRole.UserRole, s.id)
-        if s.id in self.apps:
+        info = self.win.info(s.id)
+        steam = STEAM_STATE[self.steam[s.id]] if s.id in self.apps else "In Steam" if self.outside.get(s.id) else ""
+        here = info.state != versions.MISSING
+        set_versions(it, info, s.blurb + (f"  ·  {steam}" if steam and here and info.state == versions.UPDATE else
+                                          "  ·  Windows app" if s.is_windows else ""))
+        if info.state == versions.UPDATE:
+            set_pill(it, "Update", "busy")
+        elif s.id in self.apps:
             state = self.steam.get(s.id, "out")
             set_pill(it, STEAM_STATE[state], "done" if state == "in" else "todo")
         elif self.outside.get(s.id):
@@ -136,15 +143,21 @@ class StoresPage(AddonActions, Searchable):
             f"{s.name} is set up, but it isn't in your Steam library."
         if s.is_windows:
             text += "\n\nUninstalling it also deletes the games you installed inside it."
-        if state in ("in", "sent"):
-            if Sheet.ask(self, s.name, text, (remove, "Close"), primary=1, danger=(0,)) == 0:
-                self.win.uninstall(app)
-            return
-        choice = Sheet.ask(self, s.name, text, ("Add to Steam", remove, "Close"), danger=(1,))
-        if choice == 0:
-            self.win.add_to_steam(app)
-        elif choice == 1:
-            self.win.uninstall(app)
+        actions = [] if state in ("in", "sent") else [("Add to Steam", lambda: self.win.add_to_steam(app))]
+        self._ask_store(s, text, [*actions, (remove, lambda: self.win.uninstall(app)), ("Close", None)],
+                        danger=len(actions), steam=state)
+
+    def _ask_store(self, s: stores.Store, text: str, actions: list[tuple], danger: int, steam: str = "out") -> None:
+        """The dialog of a store that's on the Deck: its versions, and what can be done with it (an update first)."""
+        info = self.win.info(s.id)
+        if info.state == versions.UPDATE:
+            actions, danger = [(update_words(info), lambda: self.win.start_updates([s.id])), *actions], danger + 1
+        # (The suggestion is what adds something: never what removes it.)
+        primary = 0 if danger else len(actions) - 1
+        choice = Sheet.ask(self, s.name, text, tuple(t for t, _f in actions), primary=primary, danger=(danger,),
+                           icon=app_picture(s.id), facts=facts(info, steam_fact(steam)))
+        if 0 <= choice < len(actions) and actions[choice][1] is not None:
+            actions[choice][1]()
 
     def _add(self, s: stores.Store) -> None:
         """A Linux app: from Flathub (unless it's here already), straight into Steam."""
@@ -157,13 +170,12 @@ class StoresPage(AddonActions, Searchable):
         if removable:
             text = (f"{s.name} is installed, but it isn't in your Steam library.\n\nAdd to Steam: it's in your library "
                     f"with its own artwork.\nUninstall: removes {s.name} from the Deck.") + (f"\n\n{s.note}" if s.note else "")
-        buttons = ("Add to Steam", "Uninstall", "Cancel") if removable else ("Add to Steam", "Cancel")
-        choice = Sheet.ask(self, s.name if removable else f"Add {s.name} to Steam?", text, buttons, primary=0,
-                           danger=(1,) if removable else ())
-        if choice == 0:
+            self._ask_store(s, text, [("Add to Steam", lambda: self.win.set_up_store(s)),
+                                      ("Uninstall", lambda: self.win.uninstall_flatpak(s.app)), ("Cancel", None)],
+                            danger=1)
+            return
+        if Sheet.ask(self, f"Add {s.name} to Steam?", text, ("Add to Steam", "Cancel"), primary=0) == 0:
             self.win.set_up_store(s)
-        elif removable and choice == 1:
-            self.win.uninstall_flatpak(s.app)
 
     def _install(self, s: stores.Store) -> None:
         """A Windows app: download its official installer, then install it like any setup file."""

@@ -1,1 +1,5 @@
-Solstice sets up and updates even when GitHub's hourly limit on requests from your network is used up: before, it stopped with "HTTP 403". Deckhand finds its own updates then too, and the other add-ons that need GitHub say what happened and when to try again. Deckhand also recognises its own Steam art reliably, so Refresh app art no longer skips an image now and then or redraws one that was already up to date.
+See what you have, and what's newest. The home screen says how everything on your Deck stands, and a new Updates page lists every app with the version on this Deck beside the newest one. Games, Stream, Tools and Installed show versions too, and each app's dialog starts with them.
+
+Update all now covers the apps from Flathub as well (Heroic, Moonlight, Chrome and the others), shows how far each one is, and says why when one fails. Installing from Flathub shows a percentage too, and Cancel stops a download right away.
+
+The menu is sorted into groups, a page no longer leaves an empty band under its list, and what couldn't be checked is never called up to date.

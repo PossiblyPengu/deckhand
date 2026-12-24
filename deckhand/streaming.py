@@ -7,10 +7,13 @@ App with kind "stream", a launcher script, artwork, and Steam's own add-a-game h
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
+import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +127,53 @@ def installed_apps() -> set[str]:
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
+def _columns(args: list[str], timeout: float) -> dict[str, str] | None:
+    """What `flatpak <args> --columns=application,version` lists: app id → version ("" when it says none). None when
+    flatpak isn't here or couldn't answer."""
+    exe = _flatpak()
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, *args, "--columns=application,version"], capture_output=True, text=True,
+                           timeout=timeout, env=core.clean_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    out = {}
+    for line in r.stdout.splitlines():
+        app, _, version = line.strip().partition("\t")
+        if re.fullmatch(r"[\w-]+(\.[\w-]+)+", app):
+            out[app] = core.strip_v(version.partition("\t")[0].strip())
+    return out
+
+
+def installed_versions() -> dict[str, str]:
+    """Every Flatpak app on the Deck (for this user or system-wide) and its version."""
+    return _columns(["list", "--app"], 30) or {}
+
+
+def updates_waiting() -> dict[str, str] | None:
+    """The Flatpak apps that have an update, and its version ("" when it isn't said), as Discover would list them. None
+    when that couldn't be asked (offline)."""
+    return _columns(["remote-ls", "--app", "--updates"], 90)
+
+
+FLATHUB_APP = "https://flathub.org/api/v2/appstream/"
+
+
+def newest_on_flathub(app_id: str, fetch: Callable[[str], bytes] | None = None) -> str:
+    """The version of an app's newest release on Flathub, "" when it doesn't say."""
+    from . import updater
+
+    data = json.loads((fetch or (lambda url: updater.fetch(url, timeout=15, limit=8 << 20)))(FLATHUB_APP + app_id))
+    releases = data.get("releases") if isinstance(data, dict) else None
+    for r in releases if isinstance(releases, list) else []:
+        if isinstance(r, dict) and r.get("version") and r.get("type", "stable") == "stable":
+            return core.strip_v(str(r["version"]).strip())
+    return ""
+
+
 APPIMAGE_DIRS = ("Applications", "AppImages", ".local/bin", "Desktop", "Downloads")
 
 
@@ -199,7 +249,9 @@ def app_name(app_id: str) -> str:
         return f"{svc.name if svc else app_id[6:]} (not from Flathub)"
     if app_id == "com.nvidia.geforcenow":
         return "GeForce NOW app"
-    return APP_NAMES.get(app_id) or catalog().get(app_id, app_id)
+    from . import versions  # (versions imports this module)
+
+    return APP_NAMES.get(app_id) or catalog().get(app_id) or versions.name(versions.by_flatpak(app_id)) or app_id
 
 
 def catalog() -> dict[str, str]:
@@ -311,25 +363,49 @@ class FlatpakProgress:
         return min(100, int(((self.step - 1) + part / 100) * 100 / self.steps))
 
 
-def _run_flatpak(cmd: list[str], log: Callable[[str], None], progress: Callable[[int], None]) -> tuple[int, list[str]]:
+def _run_flatpak(cmd: list[str], progress: Callable[[int], None],
+                 cancelled: Callable[[], bool] = lambda: False) -> tuple[int, list[str]]:
+    """Run flatpak, telling how far it is: (its exit code, the last lines it said). Without --noninteractive, which also
+    leaves out how far it is; -y answers its questions, and there is no terminal to ask in."""
     proc = subprocess.Popen(cmd, env=core.clean_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, text=True, errors="replace")
+                            stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True)
+    over = threading.Event()
+
+    def stop(sig: int) -> None:
+        try:
+            os.killpg(proc.pid, sig)  # (with the helpers it started)
+        except OSError:
+            pass  # (it just ended by itself)
+
+    def watch() -> None:
+        """Cancel at once, not when flatpak says something next (which may take until its download is done). What it
+        hasn't finished is dropped: the version in use stays as it was."""
+        while not over.wait(0.2):
+            if cancelled():
+                stop(signal.SIGTERM)
+                if not over.wait(10):
+                    stop(signal.SIGKILL)
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
     tail: list[str] = []
-    meter = FlatpakProgress()
+    meter, told = FlatpakProgress(), None
     assert proc.stdout is not None
-    with proc.stdout:
-        for raw in proc.stdout:
-            for line in raw.split("\r"):
-                line = line.strip()
-                if not line:
-                    continue
-                pct = meter.feed(line)
-                if pct is not None:
-                    progress(pct)
-                else:
-                    tail = (tail + [line])[-8:]
-                    log(line)
-    return proc.wait(), tail
+    try:
+        with proc.stdout:
+            for raw in proc.stdout:
+                for line in raw.split("\r"):
+                    line = line.strip()
+                    pct = meter.feed(line)
+                    if pct is not None:
+                        if pct != told:
+                            progress(pct)
+                        told = pct
+                    elif line:
+                        tail = (tail + [line])[-8:]
+        return proc.wait(), tail
+    finally:
+        over.set()
 
 
 def system_flathub() -> bool:
@@ -357,21 +433,34 @@ def install_app(app_id: str, log: Callable[[str], None] = lambda s: None,
                                 f"{app_id}.")
     tail: list[str] = []
     if system_flathub():
-        rc, tail = _run_flatpak([exe, "install", "--system", "-y", "--noninteractive", "flathub", app_id], log,
-                                progress)
+        rc, tail = _run_flatpak([exe, "install", "--system", "-y", "flathub", app_id], progress)
         if rc == 0:
             give_access(app_id)
             return "system"
         log("Installing for the whole Deck wasn't allowed; installing for this user instead.")
     subprocess.run([exe, "remote-add", "--user", "--if-not-exists", "flathub", FLATHUB], env=core.clean_env(),
                    capture_output=True, timeout=120)
-    rc, user_tail = _run_flatpak([exe, "install", "--user", "-y", "--noninteractive", "flathub", app_id], log,
-                                 progress)
+    rc, user_tail = _run_flatpak([exe, "install", "--user", "-y", "flathub", app_id], progress)
     if rc == 0:
         give_access(app_id)
         return "user"
-    raise core.InstallError(f"Couldn't install {app_id} from Flathub (is the Deck online?).\n\n"
+    raise core.InstallError(f"Couldn't install {app_name(app_id)} from Flathub (is the Deck online?).\n\n"
                             + "\n".join(user_tail or tail))
+
+
+def update_app(app_id: str, progress: Callable[[int], None] = lambda pct: None,
+               cancelled: Callable[[], bool] = lambda: False) -> None:
+    """Update a Flatpak app where it's installed (system-wide or for this user), with the runtime it needs."""
+    exe = _flatpak()
+    if not exe:
+        raise core.InstallError("Flatpak isn't available on this system.")
+    rc, tail = _run_flatpak([exe, "update", "-y", app_id], progress, cancelled)
+    if cancelled():
+        raise core.Cancelled()
+    if rc != 0:
+        raise core.InstallError(f"Couldn't update {app_name(app_id)} from Flathub (is the Deck online?).\n\n"
+                                + "\n".join(tail))
+    give_access(app_id)
 
 
 def uninstall_app(app_id: str) -> None:
@@ -571,7 +660,7 @@ def set_up(svc: Service, paths: core.Paths, status: Callable[[str], None] = lamb
         what = svc.name if need == svc.app else app_name(need)
         status(f"Installing {what} from Flathub…")
         report(-1)
-        install_app(need, lambda line: status(f"Installing {what} from Flathub…  {line[:60]}"),
+        install_app(need, status,
                     lambda pct: (status(f"Installing {what} from Flathub…  {pct}%"), report(pct)))
         remember_ours(paths, (), set(), also=(need,))
         report(-1)

@@ -29,7 +29,6 @@ class HomePage(Page):
         lay.setSpacing(12)
         page_header(lay, "install", "Install a Windows program",
                     "Pick a setup file: Deckhand installs it and adds it to your Steam library.")
-        self.add_banner(lay)
         lay.addSpacing(10)
         self.section = label("", "section")
         lay.addWidget(self.section)

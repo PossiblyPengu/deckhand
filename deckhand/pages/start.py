@@ -21,7 +21,6 @@ class StartPage(Page):
         lay.setSpacing(12)
         page_header(lay, "start", "Get started",
                     "What a new Steam Deck needs, top to bottom. Pick a step to do it.")
-        self.add_banner(lay)
         lay.addSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(28)

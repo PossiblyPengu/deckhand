@@ -9,9 +9,9 @@ from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout, QWidget
 
 from .. import artwork, core, fixes, saves, streaming
-from ..widgets import Sheet, button, label
+from ..widgets import VERSION_ROLE, Sheet, StatusLine, button, label
 from .common import (page_header, KIND_LABEL, PAGE_MARGINS, Page, STEAM_STATE, ago, badge_icon, glyph_icon, on_choose,
-                     select_row, set_pill)
+                     select_row, set_pill, version_cell)
 from .threads import SizesThread
 
 ORDERS = ("newest", "name", "size")  # Y cycles the order Installed programs is listed in
@@ -72,7 +72,7 @@ class InstalledPage(Page):
         none_box.addStretch(1)
         lay.addWidget(self.none, 1)
         self.none.hide()
-        self.status = label("", "muted")
+        self.status = StatusLine()
         lay.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -80,6 +80,7 @@ class InstalledPage(Page):
         lay.addWidget(self.bar)
         self.apps: dict[str, core.App] = {}
         self.sizes: dict[str, int] = {}
+        self.versions: dict[str, str] = {}  # program id → the version its .exe carries ("" when it says none)
         self.steam: dict[str, str] = {}  # app id → core.steam_state
         self.leftovers: dict[str, Path] = {}  # "leftover:<folder>" → prefix of an unfinished install
         self.flatpaks: dict[str, str] = {}  # "flatpak:<id>" → a Flathub app Deckhand installed that nothing uses now
@@ -102,6 +103,7 @@ class InstalledPage(Page):
             it.setIcon(QIcon(QPixmap.fromImage(icon)) if icon is not None
                        else badge_icon(app.name, artwork.accent_color(app.name).name()))
             it.setData(Qt.ItemDataRole.UserRole, app.id)
+            it.setData(VERSION_ROLE, self._version(app))
             state = self.steam.get(app.id, "out")
             set_pill(it, STEAM_STATE[state], "done" if state == "in" else "todo")
             rows.append(it)
@@ -133,8 +135,10 @@ class InstalledPage(Page):
         if self.thread is not None:
             self.thread.requestInterruption()  # it clears self.thread when it's done; never touch a dead one
         t = SizesThread([(a.id, core.app_paths(a)) for a in apps if a.kind == "program" and a.id not in self.sizes]
-                        + [(k, [d]) for k, d in self.leftovers.items() if k not in self.sizes])
+                        + [(k, [d]) for k, d in self.leftovers.items() if k not in self.sizes],
+                        {a.id: Path(a.exe) for a in apps if a.kind == "program" and a.id not in self.versions})
         t.size.connect(self._on_size)
+        t.version.connect(self._on_version)
         t.finished.connect(lambda t=t: self._size_thread_done(t))
         self.thread = t
         t.start()
@@ -247,6 +251,21 @@ class InstalledPage(Page):
             elif key in self.leftovers:
                 it.setText(self._leftover_text(key))
         self._update_subtitle()
+
+    def _version(self, app: core.App) -> tuple[str, str, str] | None:
+        """What its row says about its version: a program's own, or an app's of Deckhand's with the newest."""
+        if app.kind == "program":
+            return (self.versions[app.id], "Version", "") if self.versions.get(app.id) else None
+        info = self.win.info(app.id.split("-", 1)[-1])
+        return version_cell(info) if info.have or info.state == "update" else None
+
+    def _on_version(self, key: str, version: str) -> None:
+        self.versions[key] = version
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) == key and key in self.apps:
+                it.setData(VERSION_ROLE, self._version(self.apps[key]))
+                it.setText(self._text(self.apps[key]))
 
     def _update_subtitle(self) -> None:
         """The line under the title: the order, the entries shown and how much room they take (… while counted)."""

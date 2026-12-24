@@ -21,6 +21,12 @@ from tests.test_core import Env, bmp_icon, make_lnk, make_pe  # noqa: E402
 
 
 @unittest.skipIf(QApplication is None, "PyQt6 not installed")
+def core_version() -> str:
+    """Deckhand's own version."""
+    from deckhand import __version__
+    return __version__
+
+
 class TestWindow(Env):
     @classmethod
     def setUpClass(cls):
@@ -226,19 +232,20 @@ class TestWindow(Env):
         flashes = []
         self.win.flash = lambda text, ms=0, tone="": flashes.append(text)
         self.win.got_addon_updates([updates.Found("arcadia", "Arcadia", "0.1.6")])
-        self.assertEqual(self.win.hub.cards["stores"].detail, "Update: Arcadia 0.1.6")  # (Arcadia is under Games)
-        self.assertEqual(self.win.hub.cards["addons"].detail, "GE-Proton, Decky and more")
-        self.assertEqual(flashes, ["Arcadia 0.1.6 is out · update it in Games → Arcadia"])
+        self.assertEqual(self.win.hub.cards["stores"].detail, "New: Arcadia")  # (Arcadia is under Games)
+        self.assertEqual(self.win.hub.cards["stores"].waiting, 1)
+        self.assertEqual(self.win.hub.cards["addons"].detail, "GE-Proton, Decky, Discord")
+        self.assertEqual(flashes, ["Arcadia 0.1.6 is out · see Updates on the home screen"])
         self.win.go(self.win.stores)
         self.pump()
         rows = {self.win.stores.list.item(i).data(Qt.ItemDataRole.UserRole): self.win.stores.list.item(i)
                 for i in range(self.win.stores.list.count())}
-        self.assertEqual(rows["arcadia"].data(PILL_ROLE), "Update available")
-        self.assertIn("Arcadia 0.1.6 is out", rows["arcadia"].text())
+        self.assertEqual(rows["arcadia"].data(PILL_ROLE), "Update")
+        self.assertIn("0.1.6 (update ready)", rows["arcadia"].text())
         self.win.got_addon_updates([updates.Found("arcadia", "Arcadia", "0.1.6")])
         self.assertEqual(len(flashes), 1)  # (told once)
         self.win.addon_updated("arcadia")
-        self.assertEqual(self.win.hub.cards["stores"].detail, "Arcadia, Heroic, Battle.net and more")
+        self.assertEqual(self.win.hub.cards["stores"].detail, "Arcadia, Heroic, Battle.net")
         self.assertEqual(updates.available(self.paths), [])
 
     def test_back_on_the_home_screen_picks_the_section_you_left(self):
@@ -1113,7 +1120,7 @@ class TestWindow(Env):
         self.wait_for(lambda: "Install failed" in self.asked)
         self.assertIs(self.win.stack.currentWidget(), self.win.home)
 
-    def test_update_banner_download_and_restart(self):
+    def test_deckhands_own_update_from_the_home_screen(self):
         import hashlib
         import json
         from deckhand import app as app_mod
@@ -1137,17 +1144,20 @@ class TestWindow(Env):
             win = app_mod.MainWindow(self.paths, check_updates=True)  # checks in the background at start
             win.installer_dirs = [self.downloads]
             win.show()
-            self.wait_for(lambda: win.hub.banner.isVisible())  # on the hub, where Deckhand opens
-            self.assertIn("9.0.0 is available", win.hub.banner_text.text())
-            self.assertIn("9.0.0 is available", win.home.banner_text.text())
-            self.assertFalse(win.home.banner.isHidden())  # and on Install
-            self.shot("8-update-banner", win)
+            for timer in win.startup_timers:  # (only Deckhand's own update here)
+                timer.stop()
+            self.wait_for(lambda: win.hub.update_btn.isVisible())  # on the hub, where Deckhand opens
+            self.assertEqual(win.hub.status.title, "1 update ready")
+            self.assertEqual(win.hub.status.detail, f"Deckhand {app_mod.__version__} → 9.0.0")
+            self.assertEqual(win.hub.update_btn.text(), "Update now")
+            self.shot("8-update-ready", win)
             win.hub.update_btn.click()
             self.assertIs(win.stack.currentWidget(), win.updating)
+            self.assertEqual(win.updating.notes.text(), "Shiny new things.")
             self.wait_for(lambda: win.updating.restart_btn.isVisible())
             self.shot("9-update-done", win)
             self.assertEqual(target.read_bytes(), NEW_APP)
-            self.assertTrue(win.home.banner.isHidden() and win.hub.banner.isHidden())
+            self.assertFalse(win.waiting())
             win.updating.restart_btn.click()
             self.assertEqual(restarted, [target])
             win.close()
@@ -2079,6 +2089,7 @@ class TestWindow(Env):
         self.assertTrue(core.in_steam(app, [self.steam]))
 
     def test_streaming_service_added_from_its_page_and_removed_again(self):
+        from deckhand.widgets import SUB_ROLE
         from tests.test_streaming import FAKE_FLATPAK
         bindir = self.tmp / "flatpak-bin"
         bindir.mkdir()
@@ -2092,13 +2103,16 @@ class TestWindow(Env):
         page = self.win.streaming
         self.wait_for(lambda: page.installed is not None)
         self.assertIn("installs Google Chrome", page.list.item(0).text())
-        self.assertIn("Google Chrome ✗", page.on_deck.text())
+        self.assertEqual(page.list.item(0).data(SUB_ROLE).split("  ·  ")[1], "installs Google Chrome")
         self.answers = [0, 0]  # Add to Steam; then Chrome, the first browser offered
         page._activate(page.list.item(0))
         self.assertEqual(self.asked[-2:], ["Add Xbox Cloud Gaming to Steam?", "Which browser for Xbox Cloud Gaming?"])
         self.wait_for(lambda: "In Steam" in page.list.item(0).text())
         self.wait_for(lambda: "Google Chrome ✓" in page.list.item(0).text())  # re-checked after
-        self.assertIn("Google Chrome ✓", page.on_deck.text())
+        self.wait_for(lambda: self.win.have.get("com.google.Chrome") is not None)
+        # Chrome is listed too, under what they open in.
+        self.wait_for(lambda: "For Xbox Cloud Gaming" in
+                      page.list.item(self._row(page, "com.google.Chrome")).text())
         app = core.Library(self.paths).load()[0]
         self.assertTrue(app.artwork)
         self.win.go_home()
@@ -2191,6 +2205,7 @@ class TestWindow(Env):
         self.assertEqual(self.asked[-1], "Remove Heroic Games Launcher?")
         self.wait_for(lambda: "com.heroicgameslauncher.hgl" not in db.read_text())
         self.wait_for(lambda: core.Library(self.paths).load() == [])
+        self.wait_for(lambda: not self.win.workers)  # (the job is over: it forgets the app last)
         self.assertEqual(core.steam_shortcuts([self.steam]), [])
         self.assertNotIn("com.heroicgameslauncher.hgl", self.paths.state().get("flathub_apps", []))
 
@@ -2346,7 +2361,7 @@ class TestWindow(Env):
                           texts[-1])
             self.wait_for(lambda: "Better xCloud on (Chromium)" in page.list.item(0).text())
             installs = [c for c in log.read_text().splitlines() if c.startswith("install")]
-            self.assertEqual(installs, ["install --system -y --noninteractive flathub org.chromium.Chromium"])
+            self.assertEqual(installs, ["install --system -y flathub org.chromium.Chromium"])
         finally:
             streaming.install_better_xcloud = orig
 
@@ -2670,9 +2685,9 @@ class TestWindow(Env):
         from deckhand import app as app_mod
         w = app_mod.MainWindow(self.paths)
         try:
-            self.assertEqual(len(w.startup_timers), 4)
+            self.assertEqual(len(w.startup_timers), 5)
             self.assertTrue(all(t.isActive() and t.isSingleShot() for t in w.startup_timers))
-            self.assertEqual(sorted(t.interval() for t in w.startup_timers), [2000, 2500, 3500, 4000])
+            self.assertEqual(sorted(t.interval() for t in w.startup_timers), [1200, 2000, 2500, 3500, 4000])
         finally:
             for t in w.startup_timers:
                 t.stop()
@@ -3447,7 +3462,7 @@ class TestWindow(Env):
 
     def test_the_menu_never_leaves_an_install_behind(self):
         from deckhand import updater
-        look_again = 5  # ☰ Menu → Look for installers again
+        look_again = 2  # ☰ Menu → Look for installers again
         os.environ.update(FAKE_NOTHING="1", FAKE_SLEEP="1")
         self.win.start_install(self.add_installer("Tool.exe", 10))
         self.answers = [look_again]
@@ -3465,7 +3480,7 @@ class TestWindow(Env):
         updater.self_path = lambda: self.tmp / "deckhand"
         try:
             self.win.update_info = updater.Update("9.0.0", "http://localhost:9/x", "0" * 64)
-            self.win.start_update()
+            self.win.start_updates(["deckhand"])
         finally:
             updater.self_path = orig
         self.win.open_files([str(self.add_installer("Other Setup.exe", 10))])
@@ -3583,8 +3598,10 @@ class TestWindow(Env):
             win.nav.move(d)
             seen.add(QApplication.focusWidget())
         self.assertTrue(set(win.hub.cards.values()) <= seen | {win.hub.cards["start"]}, "a card is out of reach")
-        for d in ("down", "down"):
+        for d in ("up", "up", "up", "up"):  # what is above the cards: the versions, then the menu
             win.nav.move(d)
+            seen.add(QApplication.focusWidget())
+        self.assertIn(win.hub.status, seen)
         self.assertIs(QApplication.focusWidget(), win.hub.menu_btn)
         self.assertGreater(len(nav.focusable(win)), 6)
 
@@ -3635,8 +3652,7 @@ class TestWindow(Env):
         m = page.layout().contentsMargins()
         self.assertLessEqual(left - m.left(), 2)  # edge to edge across the page
         self.assertGreaterEqual(right, page.width() - m.right() - 3)
-        footer_top = win.hub.menu_btn.mapTo(page, win.hub.menu_btn.rect().topLeft()).y()
-        self.assertGreaterEqual(bottom, footer_top - 40)  # down to the footer: no empty band under the grid
+        self.assertGreaterEqual(bottom, page.height() - m.bottom() - 3)  # down to the edge: no empty band under them
         for size in (lambda c: c.width(), lambda c: c.height()):  # all the same size (give or take a rounding pixel)
             self.assertLessEqual(max(map(size, cards)) - min(map(size, cards)), 2)
         for card in win.hub.findChildren(SectionCard):
@@ -3996,436 +4012,356 @@ class TestWindow(Env):
         self.addCleanup(setattr, proton, "install", real_install)
         return self.steam / "compatibilitytools.d" / version
 
-    def test_one_updates_screen_lists_everything_and_opens_decky(self):
-        from deckhand import updater, updates
-        self.win.update_info = updater.Update("4.9.0", "https://example.invalid/deckhand", "")
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0"),
-                                  "decky": updates.Found("decky", "Decky Loader", "3.1.10", "3.1.9")}
-        seen = []
+    def _updates(self, **found):
+        """These are the versions on the Deck and the updates a check found: id=(have, newest). Shows the Updates page,
+        checked just now (so it doesn't check again)."""
+        from deckhand import updates, versions
+        ids = {k.replace("_", "-"): v for k, v in found.items()}
+        self.win.have = {**self.win.have, **{i: have for i, (have, _new) in ids.items()}}
+        self.win.addon_updates = {i: updates.Found(i, versions.name(i), new, have) for i, (have, new) in ids.items()
+                                  if i != "deckhand" and new != have}
+        self.win.have["deckhand"] = core_version()
+        state = self.paths.state()
+        versions.remember_newest(self.paths, {  # (what a test didn't say itself)
+            i: new for i, (_have, new) in {"deckhand": ("", core_version()), **ids}.items()
+            if i not in state.get(versions.NEWEST, {}) and i not in state.get(versions.FAILED, {})})
+        self.paths.remember(updates_checked_at=time.time())
+        self.win.show_updates()
+        self.pump()
+        return self.win.updates
+
+    def _pills(self):
+        """The rows of a running update: id → (its pill, what is under its name)."""
+        from deckhand.widgets import PILL_ROLE, SUB_ROLE
+        rows = [self.win.updating.list.item(i) for i in range(self.win.updating.list.count())]
+        return {r.data(Qt.ItemDataRole.UserRole): (r.data(PILL_ROLE), r.data(SUB_ROLE)) for r in rows}
+
+    def test_the_updates_page_shows_what_is_here_beside_the_newest(self):
+        from deckhand import updater, versions
+        from deckhand.widgets import COLUMNS_ROLE, HEADING_ROLE, PILL_ROLE
+        versions.remember_newest(self.paths, {"arcadia": "0.2.0", "decky": "3.1.10"}, {"nexus": "HTTP 503"})
+        self.win.update_info = updater.Update("99.0.0", "https://example.invalid/deckhand", "")
+        page = self._updates(arcadia=("0.1.8", "0.2.0"), decky=("3.1.10", "3.1.10"), nexus=("0.5.0", "0.5.0"),
+                             battlenet=("2.31", "2.31"))
+        rows = [page.list.item(i) for i in range(page.list.count())]
+        self.assertEqual([r.text() for r in rows if r.data(HEADING_ROLE)],
+                         ["Ready to update", "Not checked", "Up to date", "Update themselves"])
+        self.assertEqual(rows[0].data(COLUMNS_ROLE), (("On this Deck", ""), ("Newest", "")))
+        said = {r.data(Qt.ItemDataRole.UserRole): ([t for t, _tone in r.data(COLUMNS_ROLE)], r.data(PILL_ROLE))
+                for r in rows if not r.data(HEADING_ROLE)}
+        self.assertEqual(said["deckhand"], ([core_version(), "99.0.0"], "Update"))
+        self.assertEqual(said["arcadia"], (["0.1.8", "0.2.0"], "Update"))
+        self.assertEqual(said["decky"], (["3.1.10", "3.1.10"], "Up to date"))
+        self.assertEqual(said["nexus"], (["0.5.0", "Couldn't check"], None))
+        self.assertEqual(said["battlenet"], (["2.31", "Updates itself"], None))
+        self.assertEqual(page.subtitle.text(), "2 updates ready  ·  Checked just now")
+        self.assertEqual(page.all_btn.text(), "Update all")
+        self.assertIs(QApplication.focusWidget(), page.all_btn)
+
+    def test_one_app_of_the_updates_page(self):
+        from deckhand import versions
         from deckhand.widgets import Sheet
-        Sheet.ask = staticmethod(lambda parent, title, text="", b=(), **k: (seen.append((title, text, b)), 1)[1])
-        self.win.show_updates()  # (picks the second: Decky Loader opens Tools, where its Update button is)
-        title, text, offered = seen[0]
-        self.assertEqual(title, "Updates")
-        self.assertEqual(offered, ("Update all (2)", "Decky Loader 3.1.10", "Check again", "Close"))
-        self.assertIn("• Arcadia 0.2.0", text)
-        self.assertIn("• Decky Loader 3.1.10", text)
-        self.assertIs(self.win.stack.currentWidget(), self.win.addons)  # (Decky Loader is under Tools)
-        self.assertEqual(self.win.addons.list.currentItem().data(Qt.ItemDataRole.UserRole), "decky")
+        versions.remember_newest(self.paths, {"arcadia": "0.2.0", "decky": "3.1.10", "solstice": "0.1.10"})
+        page = self._updates(arcadia=("0.1.8", "0.2.0"), decky=("3.1.9", "3.1.10"), solstice=("0.1.10", "0.1.10"))
+        seen, started = [], []
+        self.win.start_updates = started.append
+        pick = {"answer": 0}
+        Sheet.ask = staticmethod(lambda parent, title, text="", b=(), **k: (
+            seen.append((title, b, [(w, v) for w, v, _t in k.get("facts", ())])), pick["answer"])[1])
+        page._activate(self.item(page, "arcadia"))
+        self.assertEqual(seen[-1], ("Arcadia", ("Update to 0.2.0", "Show in Games", "Close"),
+                                    [("On this Deck", "0.1.8"), ("Newest", "0.2.0")]))
+        self.assertEqual(started, [["arcadia"]])
+        page._activate(self.item(page, "solstice"))  # (nothing to update: it leads to where it's managed)
+        self.assertEqual(seen[-1][1], ("Show in Games", "Close"))
+        self.assertIs(self.win.stack.currentWidget(), self.win.stores)
+        self.assertEqual(self.win.stores.list.currentItem().data(Qt.ItemDataRole.UserRole), "solstice")
+        # Decky Loader's own installer asks for the admin password: its dialog under Tools does that.
+        services = self.home / "homebrew/services"
+        services.mkdir(parents=True)
+        (services / "PluginLoader").write_text("")
+        (services / ".loader.version").write_text("v3.1.9")
+        self.win.show_updates()
+        answers = [0, -1]
+        Sheet.ask = staticmethod(lambda parent, title, text="", b=(), **k: (seen.append((title, b, text)),
+                                                                            answers.pop(0))[1])
+        page._activate(self.item(page, "decky"))
+        self.assertEqual([t for t, *_ in seen[-2:]], ["Decky Loader", "Decky Loader"])
+        self.assertIn("Update to the latest release", seen[-1][1])
+        self.assertIn("Decky Loader 3.1.10 is out.", seen[-1][2])
+        self.assertIs(self.win.stack.currentWidget(), self.win.addons)
+        self.assertEqual(started, [["arcadia"]])
 
-    def test_the_updates_button_names_the_one_that_is_waiting(self):
+    def test_update_all_leaves_out_what_needs_you(self):
         from deckhand import updater, updates
-        offered = self._sheet_buttons(0)
-        started = []
-        orig = (self.win.start_update, self.win.start_updates, self.win.open_addon)
-        self.win.start_update = lambda: started.append("deckhand")
-        self.win.start_updates = lambda parts: started.append(tuple(parts))
-        self.win.open_addon = lambda addon_id: started.append(addon_id)
-        try:
-            self.win.update_info = updater.Update("4.9.0", "https://example.invalid/deckhand", "")
-            self.win.addon_updates = {}
-            self.win.show_updates()
-            self.assertEqual(offered[-1], ("Update Deckhand", "Check again", "Close"))
-            self.win.update_info = None
-            self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-            self.win.show_updates()
-            self.assertEqual(offered[-1], ("Update Arcadia", "Check again", "Close"))
-            self.win.addon_updates = {"nexus": updates.Found("nexus", "Nexus Launcher", "0.5.0", "0.4.0")}
-            self.win.show_updates()
-            self.assertEqual(offered[-1], ("Update Nexus Launcher", "Check again", "Close"))
-            self.win.addon_updates = {"ge-proton": updates.Found("ge-proton", "GE-Proton", "GE-Proton10-30")}
-            self.win.show_updates()
-            self.assertEqual(offered[-1], ("Update GE-Proton", "Check again", "Close"))
-            self.win.addon_updates = {"ge-proton": updates.Found("ge-proton", "GE-Proton", "GE-Proton10-30"),
-                                      "decky": updates.Found("decky", "Decky Loader", "3.1.10", "3.1.9")}
-            self.win.show_updates()  # (Decky Loader is listed, and opens Tools, but isn't updated here)
-            self.assertEqual(offered[-1], ("Update GE-Proton", "Decky Loader 3.1.10", "Check again", "Close"))
-            self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0"),
-                                      "ge-proton": updates.Found("ge-proton", "GE-Proton", "GE-Proton10-30"),
-                                      "decky": updates.Found("decky", "Decky Loader", "3.1.10", "3.1.9")}
-            self.win.show_updates()
-            self.assertEqual(offered[-1], ("Update all (2)", "Decky Loader 3.1.10", "Check again", "Close"))
-            self.win.addon_updates = {"decky": updates.Found("decky", "Decky Loader", "3.1.10", "3.1.9")}
-            self.win.show_updates()  # (only Decky Loader: its own button, which opens Tools)
-            self.assertEqual(offered[-1], ("Decky Loader 3.1.10", "Check again", "Close"))
-            self.assertEqual(started, ["deckhand", ("arcadia",), ("nexus",), ("ge-proton",), ("ge-proton",),
-                                       ("arcadia", "ge-proton"), "decky"])
-        finally:
-            self.win.start_update, self.win.start_updates, self.win.open_addon = orig
-
-    def test_update_all_installs_arcadia_then_deckhand_and_restarts_once(self):
-        from deckhand import updates
-        appimage, arcadia_body = self._fake_arcadia_update()
-        update, target, new_app, restarted = self._fake_deckhand_update()
-        self.win.update_info = update
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-        offered = self._sheet_buttons(0)  # (Update all (2))
-        phases = []
-        real_phase = self.win.updating.on_phase
-        self.win.updating.on_phase = lambda text: (phases.append(text), real_phase(text))
-        self.win.show_updates()
-        self.assertEqual(offered[0], ("Update all (2)", "Check again", "Close"))
-        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
-        self.assertEqual(self.win.updating.heading.text(), "Updating to Deckhand 9.0.0 and Arcadia 0.2.0")
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(phases, ["Downloading Arcadia…", "Downloading Deckhand 9.0.0…"])  # (one after the other)
-        self.assertEqual(appimage.read_bytes(), arcadia_body)
-        self.assertEqual(target.read_bytes(), new_app)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Deckhand 9.0.0 and Arcadia 0.2.0")
-        status = self.win.updating.status.text()
-        self.assertIn("✓  Arcadia 0.2.0 updated", status)
-        self.assertIn("✓  Deckhand 9.0.0 updated", status)
-        self.assertNotIn("arcadia", self.win.addon_updates)
-        self.assertIsNone(self.win.update_info)
-        self.assertEqual(restarted, [])  # (it doesn't restart on its own...)
-        self.assertTrue(self.win.updating.restart_btn.isVisible())
-        self.assertEqual(self.win.updating.restart_btn.text(), "Restart Deckhand")
-        self.win.updating.restart_btn.click()  # (...and restarts once, when both are done)
-        self.assertEqual(restarted, [target])
-
-    def test_if_arcadia_fails_deckhand_still_updates_and_the_page_says_so(self):
-        from deckhand import updates
-        appimage, _body = self._fake_arcadia_update(
-            fail=core.InstallError("The Arcadia download was damaged. Try again."))
-        update, target, new_app, _restarted = self._fake_deckhand_update()
-        self.win.update_info = update
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-        self._sheet_buttons(0)
-        self.win.show_updates()
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(target.read_bytes(), new_app)  # (Deckhand got its update anyway)
-        self.assertEqual(appimage.read_bytes(), b"old arcadia")
-        status = self.win.updating.status.text()
-        self.assertIn("✗  Arcadia failed: The Arcadia download was damaged. Try again.", status)
-        self.assertIn("✓  Deckhand 9.0.0 updated", status)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Deckhand 9.0.0")
-        self.assertEqual(self.win.updating.restart_btn.text(), "Restart Deckhand")
-        self.assertIn("arcadia", self.win.addon_updates)  # (still waiting: it wasn't updated)
-
-    def test_if_deckhand_fails_arcadia_still_updates_and_the_page_says_so(self):
-        from deckhand import updates
-        appimage, arcadia_body = self._fake_arcadia_update()
-        update, target, _new_app, restarted = self._fake_deckhand_update(damaged=True)
-        self.win.update_info = update
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-        self._sheet_buttons(0)
-        self.win.show_updates()
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(appimage.read_bytes(), arcadia_body)  # (Arcadia got its update anyway)
-        self.assertEqual(target.read_bytes(), b"old app")
-        status = self.win.updating.status.text()
-        self.assertIn("✓  Arcadia 0.2.0 updated", status)
-        self.assertIn("✗  Deckhand failed: The download was damaged (checksum mismatch). Try again.", status)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Arcadia 0.2.0")
-        self.assertEqual(self.win.updating.restart_btn.text(), "Done")  # (nothing to restart)
-        self.win.updating.restart_btn.click()
-        self.assertIs(self.win.stack.currentWidget(), self.win.home)
-        self.assertEqual(restarted, [])
-
-    def test_update_nexus_launcher_from_menu_updates(self):
-        from deckhand import updates
-        appimage, body = self._fake_nexus_update()
-        self.win.addon_updates = {"nexus": updates.Found("nexus", "Nexus Launcher", "0.5.0", "0.4.0")}
-        offered = self._sheet_buttons(0)
-        self.win.show_updates()
-        self.assertEqual(offered[0], ("Update Nexus Launcher", "Check again", "Close"))
-        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
-        self.assertEqual(self.win.updating.heading.text(), "Updating to Nexus Launcher 0.5.0")
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(appimage.read_bytes(), body)  # (checked against its checksum, then swapped in)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Nexus Launcher 0.5.0")
-        self.assertEqual(self.win.updating.status.text(), "✓  Nexus Launcher 0.5.0 updated")
-        self.assertEqual(self.win.updating.restart_btn.text(), "Done")
-        self.assertNotIn("nexus", self.win.addon_updates)
-        # Its launcher, menu entry and Steam shortcut, as its own section gives it.
-        self.assertTrue((self.paths.launchers / "addon-nexus.sh").is_file())
-        self.assertTrue(any(a.id == "addon-nexus" for a in core.Library(self.paths).load()))
-        self.assertEqual(len(core.steam_shortcuts([self.steam])), 1)
-        self.win.updating.restart_btn.click()
-        self.assertIs(self.win.stack.currentWidget(), self.win.home)
-
-    def test_update_solstice_from_menu_updates(self):
-        from deckhand import updates
-        appimage, body = self._fake_solstice_update()
-        self.win.addon_updates = {"solstice": updates.Found("solstice", "Solstice", "0.1.7", "0.1.5")}
-        offered = self._sheet_buttons(0)
-        self.win.show_updates()
-        self.assertEqual(offered[0], ("Update Solstice", "Check again", "Close"))
-        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
-        self.assertEqual(self.win.updating.heading.text(), "Updating to Solstice 0.1.7")
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(appimage.read_bytes(), body)  # (checked against its checksum, then swapped in)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Solstice 0.1.7")
-        self.assertEqual(self.win.updating.status.text(), "✓  Solstice 0.1.7 updated")
-        self.assertEqual(self.win.updating.restart_btn.text(), "Done")
-        self.assertNotIn("solstice", self.win.addon_updates)
-        self.assertTrue((self.paths.launchers / "addon-solstice.sh").is_file())
-        self.assertTrue(any(a.id == "addon-solstice" for a in core.Library(self.paths).load()))
-        self.assertEqual(len(core.steam_shortcuts([self.steam])), 1)
-        self.win.updating.restart_btn.click()
-        self.assertIs(self.win.stack.currentWidget(), self.win.home)
-
-    def test_update_ge_proton_from_menu_updates(self):
-        from deckhand import proton, updates
-        folder = self._fake_ge_proton_update("GE-Proton10-99")
-        self.win.addon_updates = {"ge-proton": updates.Found("ge-proton", "GE-Proton", "GE-Proton10-99",
-                                                             "GE-Proton9-20")}
-        offered = self._sheet_buttons(0)
-        self.win.show_updates()
-        self.assertEqual(offered[0], ("Update GE-Proton", "Check again", "Close"))
-        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
-        self.assertEqual(self.win.updating.heading.text(), "Updating to GE-Proton10-99")
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertTrue((folder / "proton").is_file())  # (its new folder in Steam's compatibility tools)
-        self.assertIn("GE-Proton10-99", proton.installed([self.steam]))
-        self.assertEqual(self.win.updating.heading.text(), "Updated to GE-Proton10-99")
-        self.assertEqual(self.win.updating.status.text(), "✓  GE-Proton10-99 updated")
-        self.assertEqual(self.win.updating.restart_btn.text(), "Done")
-        self.assertNotIn("ge-proton", self.win.addon_updates)
-        self.win.updating.restart_btn.click()
-        self.assertIs(self.win.stack.currentWidget(), self.win.home)
+        page = self._updates(decky=("3.1.9", "3.1.10"))
+        self.assertFalse(page.all_btn.isVisible())  # (Decky Loader alone: nothing Update all could do)
+        self.assertIs(QApplication.focusWidget(), page.list)
+        page = self._updates(decky=("3.1.9", "3.1.10"), arcadia=("0.1.8", "0.2.0"))
+        self.assertEqual(page.all_btn.text(), "Update now")
+        self.win.update_info = updater.Update("9.0.0", "https://example.invalid/deckhand", "")
+        self.assertEqual(updates.run_order(self.win.waiting()), ["arcadia", "deckhand"])  # (Deckhand last)
+        self.assertEqual(updates.run_order(["com.google.Chrome", "deckhand", "heroic", "ge-proton"]),
+                         ["ge-proton", "heroic", "com.google.Chrome", "deckhand"])
 
     def test_update_all_installs_everything_one_after_another_and_restarts_once(self):
-        from deckhand import updates
         arcadia_file, arcadia_body = self._fake_arcadia_update()
         nexus_file, nexus_body = self._fake_nexus_update()
         ge_folder = self._fake_ge_proton_update("GE-Proton10-99")
-        update, target, new_app, restarted = self._fake_deckhand_update()
-        self.win.update_info = update
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0"),
-                                  "nexus": updates.Found("nexus", "Nexus Launcher", "0.5.0"),
-                                  "ge-proton": updates.Found("ge-proton", "GE-Proton", "GE-Proton10-99")}
-        offered = self._sheet_buttons(0)
+        self.win.update_info, target, new_app, restarted = self._fake_deckhand_update()
+        page = self._updates(arcadia=("0.1.8", "0.2.0"), nexus=("0.4.0", "0.5.0"),
+                             ge_proton=("GE-Proton9-20", "GE-Proton10-99"))
         phases = []
         real_phase = self.win.updating.on_phase
         self.win.updating.on_phase = lambda text: (phases.append(text), real_phase(text))
-        self.win.show_updates()
-        self.assertEqual(offered[0], ("Update all (4)", "Check again", "Close"))
-        self.assertEqual(self.win.updating.heading.text(),
-                         "Updating to Deckhand 9.0.0, Arcadia 0.2.0, Nexus Launcher 0.5.0 and GE-Proton10-99")
+        page.all_btn.click()
+        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
+        self.assertEqual(self.win.updating.what.text(), "4 apps, one after another")
+        self.assertEqual(list(self._pills()), ["arcadia", "nexus", "ge-proton", "deckhand"])
         self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(phases, ["Downloading Arcadia…", "Downloading Nexus Launcher…",
-                                  "Downloading GE-Proton10-99…", "Downloading Deckhand 9.0.0…"])
+        self.assertEqual([p for p in phases if p != "Starting…"], [
+            "Downloading Arcadia…", "Downloading Nexus Launcher…", "Downloading GE-Proton10-99…",
+            "Downloading Deckhand 9.0.0…"])
         self.assertEqual(arcadia_file.read_bytes(), arcadia_body)
         self.assertEqual(nexus_file.read_bytes(), nexus_body)
         self.assertTrue((ge_folder / "proton").is_file())
         self.assertEqual(target.read_bytes(), new_app)
-        self.assertEqual(self.win.updating.heading.text(),
-                         "Updated to Deckhand 9.0.0, Arcadia 0.2.0, Nexus Launcher 0.5.0 and GE-Proton10-99")
-        status = self.win.updating.status.text()
-        for line in ("✓  Arcadia 0.2.0 updated", "✓  Nexus Launcher 0.5.0 updated", "✓  GE-Proton10-99 updated",
-                     "✓  Deckhand 9.0.0 updated"):
-            self.assertIn(line, status)
+        self.assertEqual({p for p, _sub in self._pills().values()}, {"Updated"})
+        self.assertEqual(self.win.updating.heading.text(), "Updated")
+        self.assertEqual(self.win.updating.what.text(), "4 apps updated")
         self.assertEqual(self.win.addon_updates, {})
         self.assertIsNone(self.win.update_info)
         self.assertEqual(restarted, [])  # (it doesn't restart on its own...)
         self.assertEqual(self.win.updating.restart_btn.text(), "Restart Deckhand")
+        self.assertTrue(self.win.updating.later_btn.isVisible())
         self.win.updating.restart_btn.click()  # (...and restarts once, when they are all done)
         self.assertEqual(restarted, [target])
 
-    def test_if_nexus_fails_the_others_still_update(self):
-        from deckhand import updates
-        arcadia_file, arcadia_body = self._fake_arcadia_update()
-        nexus_file, _body = self._fake_nexus_update(
-            fail=core.InstallError("The Nexus Launcher download didn't match its checksum. Try again."))
-        ge_folder = self._fake_ge_proton_update("GE-Proton10-99")
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0"),
-                                  "nexus": updates.Found("nexus", "Nexus Launcher", "0.5.0"),
-                                  "ge-proton": updates.Found("ge-proton", "GE-Proton", "GE-Proton10-99")}
-        self._sheet_buttons(0)
-        self.win.show_updates()
+    def test_if_one_fails_the_others_still_update_and_the_page_says_so(self):
+        arcadia_file, _body = self._fake_arcadia_update(
+            fail=core.InstallError("The Arcadia download was damaged. Try again."))
+        nexus_file, nexus_body = self._fake_nexus_update()
+        self.win.update_info, target, _new_app, restarted = self._fake_deckhand_update(damaged=True)
+        page = self._updates(arcadia=("0.1.8", "0.2.0"), nexus=("0.4.0", "0.5.0"))
+        page.x()  # (X on the controller: Update all)
         self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(arcadia_file.read_bytes(), arcadia_body)
-        self.assertEqual(nexus_file.read_bytes(), b"old nexus")
-        self.assertTrue((ge_folder / "proton").is_file())  # (the rest got theirs anyway)
-        status = self.win.updating.status.text()
-        self.assertIn("✗  Nexus Launcher failed: The Nexus Launcher download didn't match its checksum. Try again.",
-                      status)
-        self.assertIn("✓  Arcadia 0.2.0 updated", status)
-        self.assertIn("✓  GE-Proton10-99 updated", status)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Arcadia 0.2.0 and GE-Proton10-99")
-        self.assertIn("nexus", self.win.addon_updates)  # (still waiting: it wasn't updated)
-        self.assertNotIn("arcadia", self.win.addon_updates)
-        self.assertEqual(self.win.updating.restart_btn.text(), "Done")
-
-    def test_update_arcadia_alone_from_menu_updates(self):
-        from deckhand import updates
-        appimage, arcadia_body = self._fake_arcadia_update()
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-        offered = self._sheet_buttons(0)
-        self.win.show_updates()
-        self.assertEqual(offered[0], ("Update Arcadia", "Check again", "Close"))
-        self.assertIs(self.win.stack.currentWidget(), self.win.updating)
-        self.assertEqual(self.win.updating.heading.text(), "Updating to Arcadia 0.2.0")
-        self.wait_for(lambda: self.win.updating.finished)
-        self.assertEqual(appimage.read_bytes(), arcadia_body)
-        self.assertEqual(self.win.updating.heading.text(), "Updated to Arcadia 0.2.0")
-        self.assertEqual(self.win.updating.status.text(), "✓  Arcadia 0.2.0 updated")
-        self.assertEqual(self.win.updating.restart_btn.text(), "Done")
-        self.assertNotIn("arcadia", self.win.addon_updates)
+        self.assertEqual(nexus_file.read_bytes(), nexus_body)
+        self.assertEqual(arcadia_file.read_bytes(), b"old arcadia")
+        self.assertEqual(target.read_bytes(), b"old app")
+        self.assertEqual(self._pills(), {
+            "arcadia": ("Failed", "The Arcadia download was damaged. Try again."), "nexus": ("Updated", ""),
+            "deckhand": ("Failed", "The download was damaged (checksum mismatch). Try again.")})
+        self.assertEqual(self.win.updating.what.text(),
+                         "Nexus Launcher 0.5.0 updated  ·  Arcadia and Deckhand couldn't be updated")
+        self.assertEqual(set(self.win.waiting()), {"arcadia", "deckhand"})  # (still waiting: they weren't updated)
+        self.assertEqual(self.win.updating.restart_btn.text(), "Done")  # (nothing to restart)
         self.win.updating.restart_btn.click()
-        self.assertIs(self.win.stack.currentWidget(), self.win.home)
+        self.assertIs(self.win.stack.currentWidget(), self.win.updates)
+        self.assertEqual(restarted, [])
 
-    def test_with_nothing_waiting_updates_checks(self):
+    def test_an_app_updated_from_the_page_is_set_up_as_its_own_section_does_it(self):
+        for app_id, fake in (("nexus", self._fake_nexus_update), ("solstice", self._fake_solstice_update)):
+            with self.subTest(app_id):
+                appimage, body = fake()
+                new = {"nexus": "0.5.0", "solstice": "0.1.7"}[app_id]
+                page = self._updates(**{app_id: ("0.1.0", new)})
+                self.answers = [0]  # Update to …
+                page._activate(self.item(page, app_id))
+                self.assertIs(self.win.stack.currentWidget(), self.win.updating)
+                self.wait_for(lambda: self.win.updating.finished)
+                self.assertEqual(appimage.read_bytes(), body)  # (checked against its checksum, then swapped in)
+                self.assertNotIn(app_id, self.win.addon_updates)
+                self.assertEqual(self.win.have[app_id], new)
+                # Its launcher, menu entry and Steam shortcut.
+                self.assertTrue((self.paths.launchers / f"addon-{app_id}.sh").is_file())
+                self.assertTrue(any(a.id == f"addon-{app_id}" for a in core.Library(self.paths).load()))
+                self.win.updating.restart_btn.click()
+                self.wait_for(lambda: not self.win.workers)
+        self.assertEqual(len(core.steam_shortcuts([self.steam])), 2)
+
+    def test_flathub_apps_are_updated_too(self):
+        from deckhand import streaming
+        db = {"com.heroicgameslauncher.hgl": "2.18.0", "com.google.Chrome": "143.0"}
+        asked = []
+
+        def update_app(app, progress=lambda pct: None, cancelled=lambda: False):
+            asked.append(app)
+            progress(40)
+            if app == "com.google.Chrome":
+                raise core.InstallError("Couldn't update Google Chrome from Flathub (is the Deck online?).\n\nerror: 1")
+            db[app] = "2.18.1"
+
+        for name, fake in (("update_app", update_app), ("installed_versions", lambda: dict(db))):
+            self.addCleanup(setattr, streaming, name, getattr(streaming, name))
+            setattr(streaming, name, fake)
+        page = self._updates(**{"heroic": ("2.18.0", "2.18.1"), "com.google.Chrome": ("143.0", "143.1")})
+        page.all_btn.click()
+        self.wait_for(lambda: self.win.updating.finished)
+        self.assertEqual(asked, ["com.heroicgameslauncher.hgl", "com.google.Chrome"])
+        self.assertEqual(self._pills(), {"heroic": ("Updated", ""), "com.google.Chrome": (
+            "Failed", "Couldn't update Google Chrome from Flathub (is the Deck online?).")})
+        self.assertEqual(self.win.have["heroic"], "2.18.1")
+        self.assertEqual(list(self.win.waiting()), ["com.google.Chrome"])
+        self.wait_for(lambda: not self.win.workers)
+        self.assertEqual(self.win.info("heroic").state, "current")
+
+    def test_the_updates_page_checks_when_the_last_check_is_old(self):
         checked = []
-        self.win.check_for_updates = lambda manual: checked.append(("deckhand", manual))
-        self.win.check_addon_updates = lambda: checked.append(("addons", None))
+        self.win.check_addon_updates = lambda: checked.append(1)
+        self.win.show_updates()  # (never checked)
+        self.assertEqual(len(checked), 1)
+        self.paths.remember(updates_checked_at=time.time() - 300)
         self.win.show_updates()
-        self.assertEqual(checked, [("deckhand", True), ("addons", None)])
+        self.assertEqual(len(checked), 1)
+        self.assertIn("Checked 5 min ago", self.win.updates.subtitle.text())
+        self.paths.remember(updates_checked_at=time.time() - 90000)
+        self.win.show_updates()
+        self.assertEqual(len(checked), 2)
+        self.assertIn("Checked yesterday", self.win.updates.subtitle.text())
+        self.win.updates.y()  # (Y: Check again)
+        self.assertEqual(len(checked), 3)
         self.assertEqual(self.asked, [])
 
-    def test_updates_sheet_says_when_the_list_was_last_checked(self):
-        import time as _time
+    def test_checking_again_says_so_and_then_what_it_found(self):
+        import threading
         from deckhand import updates
+        go = threading.Event()
+        found = [updates.Found("arcadia", "Arcadia", "0.3.0", "0.1.8")]
+        real = updates.check
+        self.addCleanup(setattr, updates, "check", real)
+
+        def check(paths, report=None, **_kw):
+            go.wait(10)
+            report.newest.update(arcadia="0.3.0", solstice="0.1.10")
+            report.failed["nexus"] = "HTTP 503"
+            return list(found)
+
+        updates.check = check
+        page = self._updates(arcadia=("0.1.8", "0.2.0"), solstice=("0.1.10", "0.1.10"), nexus=("0.4.0", "0.5.0"))
+        page.again_btn.click()
+        self.assertEqual(page.subtitle.text(), "Checking for updates…")
+        self.win.check_updates_again()  # (once is enough)
+        self.assertEqual(sum(w.kind == "addon-updates" for w in self.win.workers), 1)
+        go.set()
+        self.wait_for(lambda: not self.win.updates_checking())
+        self.pump()
+        self.assertEqual(self.win.info("arcadia").line, "0.1.8 → 0.3.0")
+        self.assertEqual(self.win.info("solstice").words, "Newest version")
+        self.assertEqual(self.win.info("nexus").line, "0.4.0 → 0.5.0")  # (couldn't be looked up: still known of)
+        self.assertEqual(page.subtitle.text(), "2 updates ready  ·  Checked just now")
+
+    def test_the_home_screen_says_how_everything_stands(self):
+        from deckhand import versions
+        hub = self.win.hub
+        hub.refresh()
+        self.assertEqual((hub.status.title, hub.status.tone), ("Versions and updates", "busy"))
+        self.assertFalse(hub.update_btn.isVisible())
+        self._updates(arcadia=("0.1.8", "0.2.0"), decky=("3.1.9", "3.1.10"))
+        self.win.go_hub()
+        self.assertEqual((hub.status.title, hub.status.tone), ("2 updates ready", "new"))
+        self.assertEqual(hub.status.detail, "Arcadia 0.1.8 → 0.2.0  ·  Decky Loader 3.1.9 → 3.1.10")
+        self.assertEqual(hub.status.checked, "Checked just now")
+        self.assertTrue(hub.update_btn.isVisible())
+        self.assertIs(QApplication.focusWidget(), hub.status)  # (back from the page it opens)
+        self.win.addon_updates = {}
+        versions.remember_newest(self.paths, {"arcadia": "0.1.8", "decky": "3.1.9"})
+        hub.refresh()
+        self.assertEqual((hub.status.title, hub.status.detail, hub.status.tone),
+                         ("Everything is up to date", "2 apps checked", "ok"))
+        self.win.have["flatseal"] = "2.4.0"  # (set up since)
+        hub.refresh()
+        self.assertEqual((hub.status.title, hub.status.detail), ("No updates found", "Not checked yet: Flatseal"))
+        versions.remember_newest(self.paths, {"flatseal": "2.4.0"}, {"arcadia": "HTTP 503"})
+        hub.refresh()
+        self.assertEqual((hub.status.title, hub.status.detail, hub.status.tone),
+                         ("No updates found", "Couldn't check Arcadia", "alert"))
+        versions.remember_newest(self.paths, {}, {i: "offline" for i in self.win.have})
+        hub.refresh()
+        self.assertEqual((hub.status.title, hub.status.tone), ("Couldn't check for updates", "alert"))
+
+    def test_the_home_screens_line_never_cuts_an_app_in_half(self):
+        from PyQt6.QtGui import QFont, QFontMetrics
+        card = self.win.hub.status
+        card.show_state("3 updates ready", ["Arcadia 0.1.8 → 0.2.0", "Solstice 0.1.7 → 0.1.10", "Heroic 2.18.0 → 2.18.1"],
+                        "", "new")
+        fm = QFontMetrics(QFont())
+        wide = fm.horizontalAdvance(card.detail)
+        self.assertEqual(card.fitting(fm, wide), card.detail)
+        self.assertEqual(card.fitting(fm, wide - 1), "Arcadia 0.1.8 → 0.2.0  ·  Solstice 0.1.7 → 0.1.10  ·  1 more")
+        self.assertEqual(card.fitting(fm, wide * 0.55), "Arcadia 0.1.8 → 0.2.0  ·  2 more")
+
+    def test_opening_updates_checks_what_was_set_up_since_the_last_check(self):
+        from deckhand import versions
+        checked = []
+        self.win.check_addon_updates = lambda: checked.append(1)
+        self._updates(arcadia=("0.2.0", "0.2.0"))
+        self.assertEqual(checked, [])
+        self.win.have["flatseal"] = "2.4.0"
+        self.win.show_updates()
+        self.assertEqual(len(checked), 1)
+        # A newer one is out, but the check didn't list it: asked again after a while, not each time.
+        versions.remember_newest(self.paths, {"flatseal": "2.5.0"})
+        self.win.show_updates()
+        self.assertEqual(self.win.info("flatseal").words, "Not offered yet")
+        self.assertEqual(len(checked), 1)
+        self.paths.remember(updates_checked_at=time.time() - 400)
+        self.win.show_updates()
+        self.assertEqual(len(checked), 2)
+
+    def test_versions_are_read_again_when_something_changed(self):
+        from deckhand import versions
+        real = versions.on_deck
+        self.addCleanup(setattr, versions, "on_deck", real)
+        self._updates(arcadia=("0.1.8", "0.2.0"), solstice=("0.1.7", "0.1.10"))
+        # Arcadia updated itself meanwhile, and Solstice was removed.
+        versions.on_deck = lambda paths: {"deckhand": core_version(), "arcadia": "0.2.0"}
+        self.win.read_versions()
+        self.wait_for(lambda: not self.win.workers)
+        self.assertEqual(self.win.waiting(), {})
+        self.assertEqual(versions.last_seen(self.paths), {"deckhand": core_version(), "arcadia": "0.2.0"})
+        # Setting something up reads them again.
+        versions.on_deck = lambda paths: {"deckhand": core_version(), "arcadia": "0.2.0", "flatseal": "2.4.0"}
+        self.win.run_worker(lambda _s: None, lambda _r: None, lambda _m: None, kind="addon")
+        self.wait_for(lambda: self.win.have.get("flatseal") == "2.4.0")
+
+    def test_the_menu_is_in_groups_that_cover_it(self):
         from deckhand.widgets import Sheet
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
         seen = []
+        Sheet.ask = staticmethod(lambda parent, title, text="", b=(), **k: (seen.append((b, k["groups"])), -1)[1])
+        self.win.open_menu()
+        buttons, groups = seen[0]
+        self.assertEqual([g for g, _n in groups], ["Your Deck", "Steam", "Deckhand"])
+        self.assertEqual(sum(n for _g, n in groups) + 1, len(buttons))  # (Close is the one across the bottom)
+        self.assertEqual((buttons[0], buttons[-1]), ("Versions and updates", "Close"))
 
-        def ask(parent, title, text="", b=(), **k):
-            seen.append((title, text))
-            return -1
-
-        Sheet.ask = staticmethod(ask)
-        self.win.show_updates()
-        self.assertEqual(seen[-1][0], "Updates")
-        self.assertNotIn("Checked", seen[-1][1])  # (no check has been kept in state yet)
-        self.paths.remember(updates_checked_at=_time.time() - 300)
-        self.win.show_updates()
-        text = seen[-1][1]
-        self.assertIn("• Arcadia 0.2.0", text)
-        self.assertIn("Checked 5 min ago", text)
-        self.assertLess(text.index("Waiting:"), text.index("Checked 5 min ago"))
-        self.assertLess(text.index("Checked 5 min ago"), text.index("Pick one to update it."))
-        self.paths.remember(updates_checked_at=_time.time() - 90000)
-        self.win.show_updates()
-        self.assertIn("Checked yesterday", seen[-1][1])
-
-    def test_check_again_shows_checking_then_the_answer_and_the_new_time(self):
-        import time as _time
-        from deckhand import updates
-        from deckhand.widgets import Sheet
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-        self.paths.remember(updates_checked_at=_time.time() - 300)
-        seen = []
-
-        def ask(parent, title, text="", b=(), **k):
-            seen.append((title, text))
-            return list(b).index("Check again") if len(seen) == 1 else -1
-
-        Sheet.ask = staticmethod(ask)
-        started, pending = [], {}
-
-        class Pending:
-            def wait(self, *_a, **_k):
-                return True
-
-        worker = Pending()
-        worker.kind = "addon-updates"
-        self.addCleanup(lambda: self.win.workers.discard(worker))
-
-        def check(manual):
-            started.append(("deckhand", manual))
-            pending["thread"] = Pending()
-            self.win.update_check = pending["thread"]
-
-        def check_addons():
-            started.append(("addons", None))
-            self.win.workers.add(worker)
-
-        self.win.check_for_updates = check
-        self.win.check_addon_updates = check_addons
-        self.win.show_updates()
-        self.assertEqual(started, [("deckhand", False), ("addons", None)])
-        self.assertEqual(self.win.toast.text(), "Checking…")
-        self.assertEqual(len(seen), 1)
-        self.assertIn("Checked 5 min ago", seen[0][1])
-        self.pump(10)
-        self.assertEqual(len(seen), 1)  # (still checking: no refreshed sheet yet)
-        # The answer is in: one update is still waiting, and the checked line has the new time.
-        self.win.update_check = None
-        self.win.workers.discard(worker)
-        self.win.got_addon_updates([updates.Found("arcadia", "Arcadia", "0.3.0")])
-        self.wait_for(lambda: len(seen) == 2)
-        self.assertEqual(seen[-1][0], "Updates")
-        self.assertIn("• Arcadia 0.3.0", seen[-1][1])
-        self.assertIn("Checked just now", seen[-1][1])
-        self.assertNotEqual(self.win.toast.text(), "Checking…")
-
-    def test_check_again_with_nothing_waiting_says_up_to_date_with_the_new_time(self):
-        import time as _time
-        from deckhand import updates
-        from deckhand.widgets import Sheet
-        self.win.addon_updates = {"arcadia": updates.Found("arcadia", "Arcadia", "0.2.0")}
-        self.paths.remember(updates_checked_at=_time.time() - 300)
-        seen = []
-
-        def ask(parent, title, text="", b=(), **k):
-            seen.append((title, text))
-            return list(b).index("Check again") if len(seen) == 1 else -1
-
-        Sheet.ask = staticmethod(ask)
-
-        class Pending:
-            def wait(self, *_a, **_k):
-                return True
-
-        pending = Pending()
-        self.win.check_for_updates = lambda manual: setattr(self.win, "update_check", pending)
-        self.win.check_addon_updates = lambda: None
-        self.win.show_updates()
-        self.assertEqual(self.win.toast.text(), "Checking…")
-        self.win.update_check = None
-        self.win.got_addon_updates([])
-        self.wait_for(lambda: len(seen) == 2)
-        self.assertEqual(seen[-1][0], "You're up to date")
-        self.assertIn("Checked just now", seen[-1][1])
-
-    def test_check_again_from_youre_up_to_date(self):
-        import time as _time
-        from deckhand import updater
-        from deckhand.widgets import Sheet
-        self.paths.remember(updates_checked_at=_time.time() - 300)
-        seen = []
-
-        def ask(parent, title, text="", b=(), **k):
-            seen.append((title, text, b))
-            return list(b).index("Check again") if len(seen) == 1 else -1
-
-        Sheet.ask = staticmethod(ask)
+    def test_a_browser_can_be_updated_and_uninstalled_from_the_stream_page(self):
+        db = self._fake_flatpak(["com.google.Chrome"])
+        self._updates(**{"com.google.Chrome": ("143.0", "143.1")})
+        page = self._streaming_page()
         started = []
+        self.win.start_updates = started.append
+        self.answers = [0]
+        page._activate(page.list.item(self._row(page, "com.google.Chrome")))
+        self.assertEqual(started, [["com.google.Chrome"]])
+        self.answers = [1, 0]  # Uninstall; Uninstall (confirm)
+        page._activate(page.list.item(self._row(page, "com.google.Chrome")))
+        self.assertEqual(self.asked[-2:], ["Google Chrome", "Uninstall Google Chrome?"])
+        self.wait_for(lambda: "com.google.Chrome" not in db.read_text() and not self.win.workers)
+        self.wait_for(lambda: "com.google.Chrome" not in self.win.have)
 
-        class Pending:
-            def wait(self, *_a, **_k):
-                return True
-
-        worker = Pending()
-        worker.kind = "addon-updates"
-        self.addCleanup(lambda: self.win.workers.discard(worker))
-        self.win.check_for_updates = lambda manual: (started.append(("deckhand", manual)),
-                                                       setattr(self.win, "update_check", Pending()))
-        self.win.check_addon_updates = lambda: (started.append(("addons", None)),
-                                               self.win.workers.add(worker))
-        self.win.on_update_checked(None, True, True)
-        self.assertEqual(seen[0][0], "You're up to date")
-        self.assertEqual(seen[0][2], ("Check again", "Close"))
-        self.assertIn("Checked 5 min ago", seen[0][1])
-        self.assertEqual(started, [("deckhand", False), ("addons", None)])
-        self.assertEqual(self.win.toast.text(), "Checking…")
-        # The answer finds Deckhand 9.0.0 waiting: the refreshed Updates list opens with the new time.
-        self.win.update_check = None
-        self.win.workers.discard(worker)
-        self.win.update_info = updater.Update("9.0.0", "https://example.invalid/deckhand", "")
-        self.win.got_addon_updates([])
-        self.wait_for(lambda: len(seen) == 2)
-        self.assertEqual(seen[-1][0], "Updates")
-        self.assertIn("• Deckhand 9.0.0", seen[-1][1])
-        self.assertIn("Checked just now", seen[-1][1])
-        # An automatic check when Deckhand opens says nothing.
-        seen.clear()
-        self.win.check_for_updates = lambda manual: None
-        self.win.check_addon_updates = lambda: None
-        self.win.on_update_checked(None, False, True)
-        self.assertEqual(seen, [])
+    def test_installed_programs_show_their_version(self):
+        from deckhand.widgets import VERSION_ROLE
+        real = core.exe_version
+        self.addCleanup(setattr, core, "exe_version", real)
+        core.exe_version = lambda exe: "1.6.15" if exe.name == "game.exe" else ""
+        lib = core.Library(self.paths)
+        for i, exe in (("p1", "game.exe"), ("p2", "tool.exe")):
+            lib.upsert(core.App(id=i, name=i, exe=str(self.tmp / exe), prefix="", runtime_name="", runtime_kind="",
+                                runtime_path="", kind="program", installed_at=time.time()))
+        self.win.show_installed()
+        page = self.win.installed
+        self.wait_for(lambda: self.item(page, "p1").data(VERSION_ROLE) == ("1.6.15", "Version", ""))
+        self.assertIsNone(self.item(page, "p2").data(VERSION_ROLE))
 
     def test_nexus_download_add_to_steam_and_uninstall(self):
         self._addons_page()

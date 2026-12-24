@@ -4,13 +4,15 @@ The actions for each add-on (install, open, update, add to Steam, uninstall) are
 section uses too for the add-ons it lists (Arcadia, Nexus Launcher, Solstice, Lutris: ways to get games)."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
 
-from .. import addons, artwork, core, proton, streaming
-from ..widgets import Sheet, label
-from .common import (page_header, PAGE_MARGINS, Searchable, LEFT_IN_STEAM, STEAM_STATE, add_heading, ago, keep_row,
-                     logo_icon, on_choose, set_pill)
+from .. import addons, artwork, core, proton, streaming, versions
+from ..widgets import Sheet, StatusLine
+from .common import (page_header, PAGE_MARGINS, Searchable, LEFT_IN_STEAM, STEAM_STATE, add_heading, ago, app_picture,
+                     facts, keep_row, logo_icon, on_choose, set_pill, set_versions, steam_fact, update_words)
 
 
 class AddonActions:
@@ -23,27 +25,48 @@ class AddonActions:
         return {a.id: library[f"addon-{a.id}"] for a in addons.ADDONS if f"addon-{a.id}" in library}
 
     def _addon_item(self, a: addons.Addon) -> QListWidgetItem:
-        """Its row: name, what it is, whether it's installed (and in Steam), and an update if one is out."""
-        st = addons.status(a, installed=self.installed)
+        """Its row: name, what it is, its versions, and whether it's installed or has an update."""
+        info = self.win.info(a.id)
+        st = addons.status(a, installed=self.installed, version=info.have)
+        here = st.startswith("Installed")
+        steam = STEAM_STATE[self.steam.get(a.id, "out")] if a.id in self.apps else ""
         parts = [a.blurb, st]
-        if st.startswith("Installed"):
+        if here:
             ts = addons.updated_at(self.win.paths, a.id)
             if ts:
                 parts.append(f"Updated {ago(ts)}")
-        if a.id in self.apps:
-            parts.append(STEAM_STATE[self.steam.get(a.id, "out")])
+        parts += [steam] if steam else []
         parts.append(f"from {a.site}")
         it = QListWidgetItem(logo_icon(a.id, a.name, a.color), f"{a.name}\n" + "  ·  ".join(parts))
         it.setData(Qt.ItemDataRole.UserRole, a.id)
-        update = self.win.addon_updates.get(a.id) if st.startswith("Installed") else None
-        if update is not None:
-            it.setText(it.text() + f"  ·  {update.text} is out")
-            set_pill(it, "Update available", "todo")
+        if here == (info.state != versions.MISSING):  # (else it came or went since the versions were read)
+            set_versions(it, info, a.blurb + (f"  ·  {steam}" if here and steam else ""))
+        if here and info.state == versions.UPDATE:
+            set_pill(it, "Update", "busy")
         else:
             set_pill(it, "Checking…" if st == "…" else st.split(" (")[0],
                      "done" if st.startswith(("Installed", "Set up")) else "busy" if st.startswith("Downloaded")
                      else "todo")
         return it
+
+    def _ask_app(self, a: addons.Addon, text: str, actions: list[tuple], danger: tuple[int, ...] = ()) -> None:
+        """The dialog of an app that's installed: its versions, whether it's in Steam, and what can be done with it.
+        An update, when there is one, comes first."""
+        info = self.win.info(a.id)
+        if info.state == versions.UPDATE:
+            again = [i for i, (t, _f) in enumerate(actions) if t == self._get_again(a)]  # (the same thing)
+            actions = [(update_words(info), lambda: self.win.start_updates([a.id])),
+                       *(x for i, x in enumerate(actions) if i not in again)]
+            danger = tuple(i + 1 - len(again) for i in danger)
+            text = f"{a.name} {info.newest} is out. {text}".strip() if info.newest else text
+        choice = Sheet.ask(self, a.name, text or a.blurb, tuple(t for t, _f in actions), primary=0, danger=danger,
+                           icon=app_picture(a.id), facts=facts(info, steam_fact(self.steam.get(a.id, "out"))))
+        if 0 <= choice < len(actions) and actions[choice][1] is not None:
+            actions[choice][1]()
+
+    def _get_again(self, a: addons.Addon) -> str:
+        """What downloading an app that's installed is called: nothing newer is known of."""
+        return "Install again" if self.win.info(a.id).state == versions.CURRENT else "Get the newest version"
 
     def _activate_addon(self, a: addons.Addon) -> None:
         if self.win.busy_with("addon"):
@@ -83,10 +106,7 @@ class AddonActions:
                    ("Uninstall", lambda: self._uninstall(a)),
                    ("Close", None)]
         where = "It's in your Steam library." if in_steam else "It's in the Desktop Mode app menu."
-        choice = Sheet.ask(self, a.name, f"{a.name} is installed (from Flathub). {where}",
-                           tuple(t for t, _f in actions), primary=len(actions) - 1, danger=(2,))
-        if 0 <= choice < len(actions) and actions[choice][1] is not None:
-            actions[choice][1]()
+        self._ask_app(a, f"From Flathub. {where}", actions, danger=(2,))
 
     def _set_up(self, a: addons.Addon, steam: bool, new: bool = False) -> None:
         """Install from Flathub (if needed), and add to Steam if `steam`."""
@@ -98,7 +118,7 @@ class AddonActions:
             report = getattr(status, "progress", lambda pct: None)
             status(f"Installing {a.name} from Flathub…")
             report(-1)
-            streaming.install_app(a.app, lambda line: status(f"Installing {a.name} from Flathub…  {line[:60]}"),
+            streaming.install_app(a.app, status,
                                   lambda pct: (status(f"Installing {a.name} from Flathub…  {pct}%"), report(pct)))
             return None
 
@@ -156,19 +176,27 @@ class AddonActions:
             have = proton.installed()
             use = ("Deckhand uses it for new installs straight away. For a Steam game, restart Steam, then pick it "
                    "under ⚙ → Properties → Compatibility.")
+            newest = proton.base_name(release.version)
+            versions.remember_newest(self.win.paths, {"ge-proton": newest})
+            info = versions.Info("ge-proton", "GE-Proton", "", versions.short(have[0], "GE-Proton") if have else "",
+                                 versions.short(newest, "GE-Proton"))
             if proton.has(release.version, have):
+                info = replace(info, state=versions.CURRENT)
                 if Sheet.ask(self, "GE-Proton", f"{release.version}, the newest, is installed. {use}",
-                             ("Uninstall", "Close"), primary=1, danger=(0,)) == 0:
+                             ("Uninstall", "Close"), primary=1, danger=(0,), icon=app_picture("ge-proton"),
+                             facts=facts(info)) == 0:
                     self._uninstall_ge(have)
                 return
             size = f" ({core.human_size(release.size)})" if release.size else ""
             now = f" You have {have[0]}." if have else ""
+            info = replace(info, state=versions.UPDATE if have else versions.MISSING)
             buttons = ("Download and install", "Uninstall", "Cancel") if have else ("Download and install", "Cancel")
             choice = Sheet.ask(self, f"Install {release.version}?", "GE-Proton is Proton with extra fixes and video "
                                f"codecs, by GloriousEggroll: many games and installers work better with it.{now}\n\n"
                                f"Deckhand downloads {release.version}{size} from its GitHub releases, checks it, and "
                                f"puts it with Steam's compatibility tools. {use}", buttons,
-                               primary=0, danger=(1,) if have else ())
+                               primary=0, danger=(1,) if have else (), icon=app_picture("ge-proton"),
+                               facts=facts(info))
             if choice == 0:
                 self._install_ge(release)
             elif have and choice == 1:
@@ -249,24 +277,15 @@ class AddonActions:
         app = self.apps.get(a.id)
         in_steam = app is not None and self.steam.get(a.id) in ("in", "sent")
         yours = not in_steam and bool(addons.arcadia_shortcut_of_yours())
-        update = self.win.addon_updates.get(a.id)
         actions = [("Open Arcadia", lambda: self._open_arcadia()),
-                   ("Get the newest Arcadia", lambda: self._download_arcadia(a))]
-        if update is not None:
-            actions = [(f"Update to {update.latest}", lambda: self._download_arcadia(a)), actions[0]]
+                   (self._get_again(a), lambda: self._download_arcadia(a))]
         if in_steam:
             actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
         elif not yours:
             actions.append(("Add to Steam", lambda: self._set_up_arcadia(a)))
         actions += [("Uninstall", lambda: self._uninstall_arcadia(a, yours)), ("Close", None)]
-        where = ("It's in your Steam library." if in_steam else
-                 "It's in your Steam library: you added it yourself, so Deckhand leaves that shortcut alone." if yours
-                 else "It's not in your Steam library yet.")
-        news = f"Arcadia {update.latest} is out. " if update is not None else ""
-        choice = Sheet.ask(self, "Arcadia", f"{news}Arcadia is installed. {where}", tuple(t for t, _f in actions),
-                           primary=len(actions) - 1, danger=(len(actions) - 2,))
-        if 0 <= choice < len(actions) and actions[choice][1] is not None:
-            actions[choice][1]()
+        where = "You added it to Steam yourself, so Deckhand leaves that shortcut alone." if yours and not in_steam else ""
+        self._ask_app(a, where, actions, danger=(len(actions) - 2,))
 
     def _download_arcadia(self, a: addons.Addon) -> None:
         self.status.setText("Downloading Arcadia…")
@@ -351,24 +370,15 @@ class AddonActions:
         app = self.apps.get(a.id)
         in_steam = app is not None and self.steam.get(a.id) in ("in", "sent")
         yours = not in_steam and bool(addons.nexus_shortcut_of_yours())
-        update = self.win.addon_updates.get(a.id)
         actions = [("Open Nexus Launcher", lambda: self._open_nexus()),
-                   ("Get the newest version", lambda: self._download_nexus(a))]
-        if update is not None:
-            actions = [(f"Update to {update.latest}", lambda: self._download_nexus(a)), actions[0]]
+                   (self._get_again(a), lambda: self._download_nexus(a))]
         if in_steam:
             actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
         elif not yours:
             actions.append(("Add to Steam", lambda: self._set_up_nexus(a)))
         actions += [("Uninstall", lambda: self._uninstall_nexus(a, yours)), ("Close", None)]
-        where = ("It's in your Steam library." if in_steam else
-                 "It's in your Steam library already, so Deckhand leaves that shortcut alone." if yours
-                 else "It's not in your Steam library yet.")
-        news = f"Nexus Launcher {update.latest} is out. " if update is not None else ""
-        choice = Sheet.ask(self, "Nexus Launcher", f"{news}Nexus Launcher is installed. {where}",
-                           tuple(t for t, _f in actions), primary=len(actions) - 1, danger=(len(actions) - 2,))
-        if 0 <= choice < len(actions) and actions[choice][1] is not None:
-            actions[choice][1]()
+        where = "It was in Steam already, so Deckhand leaves that shortcut alone." if yours and not in_steam else ""
+        self._ask_app(a, where, actions, danger=(len(actions) - 2,))
 
     def _download_nexus(self, a: addons.Addon) -> None:
         self.status.setText("Downloading Nexus Launcher…")
@@ -453,24 +463,15 @@ class AddonActions:
         app = self.apps.get(a.id)
         in_steam = app is not None and self.steam.get(a.id) in ("in", "sent")
         yours = not in_steam and bool(addons.solstice_shortcut_of_yours())
-        update = self.win.addon_updates.get(a.id)
         actions = [("Open Solstice", lambda: self._open_solstice()),
-                   ("Get the newest Solstice", lambda: self._download_solstice(a))]
-        if update is not None:
-            actions = [(f"Update to {update.latest}", lambda: self._download_solstice(a)), actions[0]]
+                   (self._get_again(a), lambda: self._download_solstice(a))]
         if in_steam:
             actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
         elif not yours:
             actions.append(("Add to Steam", lambda: self._set_up_solstice(a)))
         actions += [("Uninstall", lambda: self._uninstall_solstice(a, yours)), ("Close", None)]
-        where = ("It's in your Steam library." if in_steam else
-                 "It's in your Steam library: you added it yourself, so Deckhand leaves that shortcut alone." if yours
-                 else "It's not in your Steam library yet.")
-        news = f"Solstice {update.latest} is out. " if update is not None else ""
-        choice = Sheet.ask(self, "Solstice", f"{news}Solstice is installed. {where}",
-                           tuple(t for t, _f in actions), primary=len(actions) - 1, danger=(len(actions) - 2,))
-        if 0 <= choice < len(actions) and actions[choice][1] is not None:
-            actions[choice][1]()
+        where = "You added it to Steam yourself, so Deckhand leaves that shortcut alone." if yours and not in_steam else ""
+        self._ask_app(a, where, actions, danger=(len(actions) - 2,))
 
     def _download_solstice(self, a: addons.Addon) -> None:
         self.status.setText("Downloading Solstice…")
@@ -547,9 +548,9 @@ class AddonActions:
                       "Cancel")
             options = ("update to latest release", "update to latest prerelease", "uninstall decky loader",
                        "wipe decky loader")
-            update = self.win.addon_updates.get("decky")
-            text = (f"Decky Loader {update.latest} is out. " if update is not None else "") + (
-                    "Decky Loader is installed. Deckhand runs Decky's own installer (github.com/SteamDeckHomebrew, "
+            info = self.win.info("decky")
+            text = (f"Decky Loader {info.newest} is out. " if info.state == versions.UPDATE else "") + (
+                    "Deckhand runs Decky's own installer (github.com/SteamDeckHomebrew, "
                     "the one decky.xyz links to) to update it, or to remove it. \"Wipe it\" also deletes Decky's "
                     "settings and plugins; \"Uninstall\" keeps them. Use the prerelease only on SteamOS beta.")
         else:
@@ -558,7 +559,8 @@ class AddonActions:
             text = ("Deckhand runs Decky's own installer (github.com/SteamDeckHomebrew, the one decky.xyz links to) "
                     "for you. It needs your admin password (or can use a temporary one) and takes a minute. Choose "
                     "the prerelease only on SteamOS beta.")
-        choice = Sheet.ask(self, "Decky Loader", text, labels, primary=0, danger=(3,) if installed else ())
+        choice = Sheet.ask(self, "Decky Loader", text, labels, primary=0, danger=(3,) if installed else (),
+                           icon=app_picture("decky"), facts=facts(self.win.info("decky")) if installed else ())
         if not 0 <= choice < len(options):
             return
         option = options[choice]
@@ -671,7 +673,7 @@ class AddonsPage(AddonActions, Searchable):
         on_choose(self.list, self._activate)
         lay.addWidget(self.list, 1)
         self.add_search(lay)
-        self.status = label("", "muted")
+        self.status = StatusLine()
         lay.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
