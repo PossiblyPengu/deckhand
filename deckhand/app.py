@@ -1354,7 +1354,7 @@ class MainWindow(QMainWindow):
                  "Its settings and sign-ins stay")
         choice = Sheet.ask(self, f"Uninstall {app.name}?", f"Removes {what} from the Deck, with its Steam shortcut and "
                            f"artwork. {keeps} (~/.var/app/{flatpak}), in case you install it again.",
-                           ("Uninstall", "Only remove from Steam", "Keep"), primary=2, danger=(0, 1))
+                           ("Uninstall", "Only the shortcut", "Keep"), primary=2, danger=(0, 1))
         if choice in (0, 1):
             self._uninstall_in_background(app.name, *((both,) if choice == 0 else only_steam))
 

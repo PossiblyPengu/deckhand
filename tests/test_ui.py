@@ -2265,7 +2265,7 @@ class TestWindow(Env):
         stores.set_up(stores.store("heroic"), self.paths, roots=[self.steam])
         self.win.show_stores()
         page = self.win.stores
-        self.answers = [0, 1]  # Uninstall; Only remove from Steam
+        self.answers = [0, 1]  # Uninstall; Only the shortcut
         page._activate(self.item(page, "heroic"))
         self.wait_for(lambda: core.Library(self.paths).load() == [])
         self.assertIn("com.heroicgameslauncher.hgl", db.read_text())
