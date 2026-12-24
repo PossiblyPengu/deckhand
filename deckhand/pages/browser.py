@@ -48,13 +48,13 @@ class BrowserPage(Searchable):
         self.suffixes: tuple[str, ...] = core.INSTALLER_SUFFIXES
         self.on_pick: Callable[[Path], None] = lambda p: None
         self.on_back: Callable[[], None] = win.go_home
-        self.icon_dir, self.icon_file, self.icon_up = glyph_icon("folder"), glyph_icon("download"), glyph_icon("up")
         self.has_up = False  # whether the list starts with the "Up one folder" row
 
     def open(self, heading: str, places: list[tuple[str, Path]], suffixes: tuple[str, ...],
              on_pick: Callable[[Path], None], on_back: Callable[[], None], start: Path | None = None) -> None:
         self._close_search()  # (a new browse lists every folder and file again)
         self.heading.setText(heading)
+        self.icon_dir, self.icon_file, self.icon_up = glyph_icon("folder"), glyph_icon("download"), glyph_icon("up")
         self.suffixes, self.on_pick, self.on_back = suffixes, on_pick, on_back
         places = [(n, p) for n, p in places if p.is_dir()]
         self.roots = [p for _n, p in places]

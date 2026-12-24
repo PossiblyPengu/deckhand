@@ -1,4 +1,4 @@
-"""Deck-sized building blocks: tiles, button hints, full-screen sheets, step indicator, toasts."""
+"""Deck-sized building blocks: button hints, full-screen sheets, list rows, step indicator, toasts."""
 from __future__ import annotations
 
 import os
@@ -162,81 +162,6 @@ def draw_glyph(p: QPainter, r: QRectF, kind: str, color: QColor) -> None:
         p.drawEllipse(r.adjusted(w * 0.4, h * 0.4, -w * 0.4, -h * 0.4))
 
 
-class Tile(QPushButton):
-    """A big focusable card: artwork (or a glyph) on top, title and subtitle underneath."""
-
-    W, H = 214, 236
-
-    def __init__(self, title: str, subtitle: str = "", icon: QImage | None = None, glyph: str = "",
-                 color: QColor | None = None):
-        super().__init__()
-        self.title, self.subtitle, self.icon, self.glyph = title, subtitle, icon, glyph
-        self.color = color or artwork.accent_color(title, icon)
-        self.setFixedSize(self.W, self.H)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # repaint on mouse hover, not just focus
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName(title)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(self.W, self.H)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
-                         | QPainter.RenderHint.TextAntialiasing)
-        focused = self.hasFocus()
-        r = QRectF(self.rect()).adjusted(3, 3, -3, -3)
-        card = QPainterPath()
-        card.addRoundedRect(r, 22, 22)
-        p.fillPath(card, QColor(theme.ACCENT_SOFT if focused else theme.SURFACE_HI if self.underMouse()
-                                else theme.SURFACE))
-
-        art = QRectF(r.x(), r.y(), r.width(), r.height() * 0.62)
-        clip = QPainterPath()
-        clip.setFillRule(Qt.FillRule.WindingFill)  # union: rounded top corners, square bottom
-        clip.addRoundedRect(art, 22, 22)
-        clip.addRect(QRectF(art.x(), art.y() + 20, art.width(), art.height() - 20))
-        p.save()
-        p.setClipPath(clip)
-        # Artwork sits on a darkened version of its own colour; a glyph tile (Browse files) on the soft accent, which
-        # reads on both looks (a darkened white would be a muddy grey in Cloud).
-        p.fillRect(art, self.color.darker(170) if not self.glyph else QColor(theme.ACCENT_SOFT))
-        p.restore()
-        side = art.height() * 0.62
-        icon_rect = QRectF(art.center().x() - side / 2, art.center().y() - side / 2, side, side)
-        if self.glyph:
-            draw_glyph(p, icon_rect.adjusted(side * 0.12, side * 0.12, -side * 0.12, -side * 0.12),
-                       self.glyph, QColor(theme.ACCENT if focused else theme.TEXT_DIM))
-        else:
-            artwork.draw_icon(p, icon_rect, self.title, self.icon, self.color)
-
-        text = QRectF(r.x() + 14, art.bottom() + 8, r.width() - 28, r.bottom() - art.bottom() - 12)
-        f = QFont()
-        f.setPixelSize(17)
-        f.setBold(True)
-        p.setFont(f)
-        p.setPen(QColor(theme.TEXT))
-        fm = QFontMetrics(f)
-        title_rect = QRectF(text.x(), text.y(), text.width(), fm.height() * 2 + 2)
-        title = self.title
-        if fm.horizontalAdvance(title) > text.width() * 2 - 20:
-            title = fm.elidedText(title, Qt.TextElideMode.ElideRight, int(text.width() * 2 - 30))
-        p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, title)
-        if self.subtitle:
-            f2 = QFont()
-            f2.setPixelSize(14)
-            p.setFont(f2)
-            p.setPen(QColor(theme.MUTED))
-            sub = QFontMetrics(f2).elidedText(self.subtitle, Qt.TextElideMode.ElideRight, int(text.width()))
-            p.drawText(QRectF(text.x(), text.bottom() - 20, text.width(), 20), Qt.AlignmentFlag.AlignLeft, sub)
-
-        if focused:
-            p.setPen(QPen(QColor(theme.ACCENT), 4))
-            p.drawPath(card)
-        p.end()
-
-
 # What a dialog or a notification is about, and how that looks: (disc colour, glyph). Pastels that read on both looks,
 # with dark ink on them (like the section cards).
 TONES = {
@@ -299,38 +224,34 @@ class Badge(QWidget):
 
 
 class Hint(QPushButton):
-    """One controller hint in the bottom bar ('Ⓐ Select'). Also tappable."""
+    """One controller hint in the bottom bar ('Ⓐ Select', 'L1 R1 Switch tab'). Also tappable."""
 
     def __init__(self, glyph: str, text: str, slot: Callable):
         super().__init__()
         self.glyph, self.text_ = glyph, text
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(f"{text} ({glyph})")
         self.clicked.connect(lambda _c=False: slot())
-        f = QFont()
-        f.setPixelSize(16)
+        self.key_w = 26 if len(glyph) == 1 else QFontMetrics(_font(13, True)).horizontalAdvance(glyph) + 18
         self.setFixedHeight(40)
-        self.setFixedWidth(QFontMetrics(f).horizontalAdvance(text) + 58)
+        self.setFixedWidth(QFontMetrics(_font(16, True)).horizontalAdvance(text) + self.key_w + 16)
         self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; min-height: 0; }")
 
     def paintEvent(self, _e) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        c = QRectF(4, 7, 26, 26)
+        c = QRectF(4, 7, self.key_w, 26)
         p.setBrush(QColor(theme.TEXT_DIM if not self.isDown() else theme.ACCENT))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(c)
-        f = QFont()
-        f.setBold(True)
-        f.setPixelSize(14 if len(self.glyph) == 1 else 12)
-        p.setFont(f)
+        p.drawRoundedRect(c, 13, 13)
+        p.setFont(_font(14 if len(self.glyph) == 1 else 13, True))
         p.setPen(QColor(theme.BG))
         p.drawText(c, Qt.AlignmentFlag.AlignCenter, self.glyph)
-        f2 = QFont()
-        f2.setPixelSize(16)
-        p.setFont(f2)
+        p.setFont(_font(16, True))
         p.setPen(QColor(theme.TEXT_DIM))
-        p.drawText(QRectF(38, 0, self.width() - 38, self.height()), Qt.AlignmentFlag.AlignVCenter, self.text_)
+        p.drawText(QRectF(self.key_w + 12, 0, self.width() - self.key_w - 12, self.height()),
+                   Qt.AlignmentFlag.AlignVCenter, self.text_)
         p.end()
 
 
@@ -338,7 +259,7 @@ class HintBar(QFrame):
     def __init__(self):
         super().__init__()
         self.setFixedHeight(52)
-        self.setStyleSheet(f"HintBar {{ background: {theme.BG_RAISED}; border-top: 1px solid {theme.LINE}; }}")
+        self.restyle()
         self.lay = QHBoxLayout(self)
         self.lay.setContentsMargins(24, 0, 24, 0)
         self.lay.setSpacing(18)
@@ -346,6 +267,9 @@ class HintBar(QFrame):
         self.lay.addWidget(self.left)
         self.lay.addStretch(1)
         self.hints: list[Hint] = []
+
+    def restyle(self) -> None:
+        self.setStyleSheet(f"HintBar {{ background: {theme.BG_RAISED}; border-top: 1px solid {theme.LINE}; }}")
 
     def set_hints(self, hints: list[tuple[str, str, Callable]], note: str = "") -> None:
         for h in self.hints:
@@ -890,53 +814,11 @@ class Toast(QWidget):
             y -= 10
 
 
-class Ring(QWidget):
-    """Arcadia's Setup progress ring: how many of the steps are done."""
-
-    def __init__(self, size: int = 188):
-        super().__init__()
-        self.done, self.total = 0, 0
-        self.setFixedSize(size, size)
-
-    def set_progress(self, done: int, total: int) -> None:
-        self.done, self.total = done, total
-        self.setAccessibleName(f"{done} of {total} done")
-        self.update()
-
-    def paintEvent(self, _e) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
-        r = QRectF(self.rect()).adjusted(12, 12, -12, -12)
-        pen = QPen(QColor(theme.SURFACE), 16)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
-        p.drawEllipse(r)
-        if self.total and self.done:
-            pen.setColor(QColor(theme.GREEN if self.done >= self.total else theme.ACCENT))
-            p.setPen(pen)
-            p.drawArc(r, 90 * 16, -int(360 * 16 * self.done / self.total))
-        f = QFont(theme.TITLE_FONT)
-        f.setPixelSize(int(self.height() * 0.24))
-        p.setFont(f)
-        p.setPen(QColor(theme.TEXT))
-        top = QRectF(r.x(), r.y() + r.height() * 0.18, r.width(), r.height() * 0.42)
-        p.drawText(top, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, f"{self.done}/{self.total}")
-        f2 = QFont(theme.BODY_FONT)
-        f2.setPixelSize(15)
-        f2.setBold(True)
-        p.setFont(f2)
-        p.setPen(QColor(theme.MUTED))
-        p.drawText(QRectF(r.x(), top.bottom() + 4, r.width(), 24), Qt.AlignmentFlag.AlignHCenter,
-                   "all set" if self.total and self.done >= self.total else "done")
-        p.end()
-
-
 PILL_ROLE = Qt.ItemDataRole.UserRole + 1  # the status shown as a pill on the right of a card row
 TONE_ROLE = Qt.ItemDataRole.UserRole + 2  # "done" (green), "todo" (plain) or "busy" (accent)
 HEADING_ROLE = Qt.ItemDataRole.UserRole + 3  # a heading over a group of rows (not a row you can pick)
 SUB_ROLE = Qt.ItemDataRole.UserRole + 4  # what to draw under the name, when that isn't the rest of the text
 VERSION_ROLE = Qt.ItemDataRole.UserRole + 5  # (version, what it means, tone): beside the pill
-COLUMNS_ROLE = Qt.ItemDataRole.UserRole + 6  # ((text, tone), …): one cell per column (VersionsDelegate)
 
 
 def _font(size: int, bold: bool = False) -> QFont:
@@ -1078,42 +960,3 @@ class CardDelegate(QStyledItemDelegate):
         for i, line in enumerate(rest):
             p.drawText(QRectF(r.x(), top + tm.height() + i * sm.height(), width, sm.height()), flags,
                        sm.elidedText(line, Qt.TextElideMode.ElideRight, width))
-
-
-class VersionsDelegate(CardDelegate):
-    """Rows of a table of versions: the app, then a cell per column (COLUMNS_ROLE), then the pill."""
-
-    H = 68
-    ICON = 42
-
-    @staticmethod
-    def column_width(row_width: float) -> float:
-        return max(120.0, min(210.0, row_width * 0.19))
-
-    def cells(self, r: QRectF, count: int) -> list[QRectF]:
-        """Where the cells of a row this wide are (the headings over them use it too)."""
-        w = self.column_width(r.width())
-        end = r.right() - 16 - self.PILL_W - 16
-        return [QRectF(end - w * (count - i), r.y(), w - 12, r.height()) for i in range(count)]
-
-    def paint_heading(self, p: QPainter, r: QRectF, index) -> None:
-        """The first heading also names the columns, over their cells."""
-        super().paint_heading(p, r, index)
-        columns = index.data(COLUMNS_ROLE) or ()
-        for cell, (text, _tone) in zip(self.cells(r.adjusted(2, 0, -2, 0), len(columns)), columns):
-            p.drawText(cell.adjusted(0, 10, 0, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
-                       text.upper())
-
-    def paint_right(self, p: QPainter, r: QRectF, index, on: bool) -> float:
-        left = self.paint_pill(p, r, index, on)
-        columns = index.data(COLUMNS_ROLE) or ()
-        cells = self.cells(r, len(columns))
-        for cell, (text, tone) in zip(cells, columns):
-            f = _font(17, True)
-            if QFontMetrics(f).horizontalAdvance(text) > cell.width():
-                f = _font(14, True)
-            p.setFont(f)
-            p.setPen(_tone_color(tone))
-            p.drawText(cell, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       QFontMetrics(f).elidedText(text, Qt.TextElideMode.ElideRight, int(cell.width())))
-        return (cells[0].left() if cells else left) - 16

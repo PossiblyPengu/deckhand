@@ -1,4 +1,4 @@
-"""Deckhand window: a Steam Deck–first installer. Pick a setup file; the program lands in Steam.
+"""Deckhand window: a Steam Deck–first installer. Three tabs (Home, Get apps, My apps) and a page for each app.
 
 It is deliberately not a launcher or library — once installed, programs live in Steam.
 """
@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -26,18 +27,27 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import (__version__, addons, artwork, cleanup, core, protondb, saves, start, steamgriddb, stores, streaming,
-               theme, updater, updates, versions)
-from .nav import Nav
-from .pages import (AddonsPage, BrowserPage, DonePage, HomePage, HubPage, InstallPage, InstalledPage,
-                    PickPage, StartPage, StoresPage, StreamingPage, UpdatePage, UpdatesPage)
-from .pages.common import (LEFT_IN_STEAM, Page, REMOVE_IN_STEAM, ago, app_icon, close_steam_first,
-                           count_names, ensure_app_icon, logo_icon, select_row)
+from . import (__version__, addons, artwork, cleanup, core, protondb, saves, shelf, start, steamgriddb, stores,
+               streaming, theme, updater, updates, versions)
+from .nav import Nav, focusable, scroller_of
+from .pages import (AppPage, BrowserPage, DonePage, GetPage, HomePage, InstallPage, MinePage, PickPage, UpdatePage)
+from .pages.common import (LEFT_IN_STEAM, Page, REMOVE_IN_STEAM, ago, app_icon, close_steam_first, count_names,
+                           ensure_app_icon)
+from .pages.tab import TabPage
 from .pages.threads import InstallThread, UpdateCheckThread, UpdateRunThread, Worker
-from .widgets import CardDelegate, HintBar, Sheet, Toast, VersionsDelegate, breakable
+from .tiles import Scroller, TopBar
+from .widgets import CardDelegate, HintBar, Sheet, Toast, breakable
 
-__all__ = ["MainWindow", "SingleInstance", "main", "app_icon", "ensure_app_icon", "logo_icon",
-           "select_row"]
+__all__ = ["MainWindow", "SingleInstance", "main", "app_icon", "ensure_app_icon"]
+
+TABS = (("home", "Home"), ("get", "Get apps"), ("mine", "My apps"))
+
+
+@dataclass
+class Job:
+    """Something being done with one app: it shows on its page, on its tile and in the bar across the top."""
+    text: str
+    pct: int = -1  # -1: busy, no percentage
 
 
 class MainWindow(QMainWindow):
@@ -51,8 +61,11 @@ class MainWindow(QMainWindow):
         # What is on the Deck: id → version (as it was last time, until it has been read again: read_versions).
         self.have: dict[str, str] = versions.last_seen(self.paths)
         self.looked_up: set[str] = {"deckhand"}  # what a check in this window has asked about
+        # The Flathub apps there are ("local:<id>" for a copy of an app that came another way), None until they're read.
+        self.flatpaks: set[str] | None = None
         self.read_again = self.closing = False
         self.library = core.Library(self.paths)  # bookkeeping only (ids, launch scripts, cleanup)
+        self.jobs: dict[str, Job] = {}  # app id → what is being done with it
         self.installer_dirs: list[Path] | None = None  # None = Downloads, Desktop, SD/USB
         self.thread: InstallThread | None = None
         self.job: core.Installer | None = None
@@ -74,38 +87,34 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         self.stack = QStackedWidget()
+        self.top = TopBar(TABS, self.open_tab, self.step_tab, lambda: self.stack.currentWidget().back(), self.open_job)
+        v.addWidget(self.top)
         v.addWidget(self.stack, 1)
         self.hint_bar = HintBar()
         v.addWidget(self.hint_bar)
         self.toast = Toast(self)  # on the window itself, so it stays visible over sheets
+        self.runtime_wait: QTimer | None = None  # (waiting for Steam to download its Linux Runtime)
+        self.installing = False  # from the start of an install until it's in Steam, or over
+        self.install_from = ""  # the store whose page it was started from
 
-        self.hub = HubPage(self)
-        self.start = StartPage(self)
-        self.home = HomePage(self)
+        self.tab = "home"  # the tab that's open, or that the page on screen was opened from
+        self.home, self.get, self.mine = HomePage(self), GetPage(self), MinePage(self)
+        self.app = AppPage(self)
         self.browser = BrowserPage(self)
         self.progress = InstallPage(self)
         self.pick = PickPage(self)
         self.done = DonePage(self)
         self.updating = UpdatePage(self)
-        self.updates = UpdatesPage(self)
-        self.installed = InstalledPage(self)
-        self.stores = StoresPage(self)
-        self.streaming = StreamingPage(self)
-        self.addons = AddonsPage(self)
-        for p in (self.hub, self.start, self.home, self.browser, self.progress, self.pick, self.done, self.updating, self.updates,
-                  self.installed, self.stores, self.streaming, self.addons):
+        for p in (self.home, self.get, self.mine, self.app, self.browser, self.progress, self.pick, self.done,
+                  self.updating):
             self.stack.addWidget(p)
 
         for lst in self.findChildren(QListWidget):
             lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             lst.setWordWrap(True)
-        for lst in (self.start.list, self.stores.list, self.streaming.list, self.addons.list, self.installed.list):
-            lst.setItemDelegate(CardDelegate(lst))
-            lst.setMouseTracking(True)
-            lst.setSpacing(2)
-        self.updates.list.setItemDelegate(VersionsDelegate(self.updates.list))
+        for area in self.findChildren(Scroller):  # (a page that scrolls says so in the hints)
+            area.verticalScrollBar().rangeChanged.connect(lambda _low, _high: self.update_hints())
         self.updating.list.setItemDelegate(CardDelegate(self.updating.list))
-        self.updates.list.setMouseTracking(True)
         self.nav = Nav(QApplication.instance(), self.on_action, busy=lambda: self.thread is not None) \
             if use_nav else None
         if self.nav is not None:
@@ -117,15 +126,15 @@ class MainWindow(QMainWindow):
         self.sync_steam_ids()
         self.add_logos()
         self.drop_duplicate_menu_entries()
-        self.go(self.hub)
+        self.look_at_deck()
+        self.open_tab("home")
         dupes = core.find_duplicate_shortcuts(None, self.paths.launchers)
         if dupes:
             self.flash(f"Steam has {len(dupes)} duplicate shortcut{'s' * (len(dupes) != 1)} — "
                        "☰ Menu → Remove duplicate shortcuts", ms=8000)
-        QTimer.singleShot(0, self.check_leftovers)
         # Quiet jobs a moment after the window is up (kept so a test can stop them: they must not fire at random).
         self.startup_timers = []
-        for delay, job in ((1200, self.read_versions), (3500, self.auto_add_self_to_steam),
+        for delay, job in ((50, self.read_versions), (3500, self.auto_add_self_to_steam),
                            (2000, self.refresh_better_xcloud),
                            (2500, self.remove_left_shortcuts), (4000, self.refresh_app_art)):
             timer = QTimer(self)
@@ -135,6 +144,7 @@ class MainWindow(QMainWindow):
             self.startup_timers.append(timer)
         if check_updates is None:
             check_updates = updater.self_path() is not None and not os.environ.get("DECKHAND_NO_UPDATE_CHECK")
+        self.looks_for_updates = check_updates
         if check_updates:
             self.check_for_updates()
             # The add-ons' updates, and the background check that tells you about them when Deckhand is closed.
@@ -145,46 +155,86 @@ class MainWindow(QMainWindow):
                 timer.start(delay)
                 self.startup_timers.append(timer)
 
-    # chrome
-    SECTIONS = ("start", "install", "stores", "stream", "addons", "installed")
+    # ── getting around ───────────────────────────────────────────────────
 
-    def section_of(self, page: QWidget) -> str | None:
-        if page is self.start:
-            return "start"
-        if page is self.stores:
-            return "stores"
-        if page is self.streaming:
-            return "stream"
-        if page is self.addons:
-            return "addons"
-        if page is self.installed:
-            return "installed"
-        if page is self.updates:
-            return "updates"
-        if page is self.updating:
-            return None
-        return "install"
+    def tab_page(self, key: str = "") -> TabPage:
+        return {"home": self.home, "get": self.get, "mine": self.mine}[key or self.tab]
 
-    def switch_section(self, key: str) -> None:
-        current = self.section_of(self.stack.currentWidget())
-        if key == current and self.stack.currentWidget() in (self.start, self.home, self.stores, self.streaming, self.addons,
-                                                             self.installed):
-            self.stack.currentWidget().enter()
-            return
+    def open_tab(self, key: str) -> None:
         if self.must_stay():
             return
-        {"start": self.show_start, "install": self.go_home, "stores": self.show_stores, "stream": self.show_streaming,
-         "addons": self.show_addons, "installed": self.show_installed}[key]()
+        self.tab = key
+        self.go(self.tab_page())
+
+    def step_tab(self, direction: int) -> None:
+        """L1 / R1: the tab before or after this one."""
+        keys = [k for k, _title in TABS]
+        to = keys.index(self.tab) + direction
+        if 0 <= to < len(keys):
+            self.open_tab(keys[to])
+
+    def go_home(self) -> None:
+        self.open_tab("home")
+
+    def open_app(self, app_id: str) -> None:
+        """An app's page. B there leads back to the tab it was opened from."""
+        if self.must_stay():
+            return
+        self.app.load(app_id)
+        self.go(self.app)
+
+    def leave_app(self) -> None:
+        self.go(self.tab_page())
+
+    def open_job(self) -> None:
+        """The bar's right side was tapped: the app that something is being done with."""
+        if self.jobs and not self.busy_page():
+            self.open_app(next(iter(self.jobs)))
+
+    def busy_page(self) -> bool:
+        """Is the page on screen one that can't be left: an install running, a program waiting to be picked, an update?
+        Nothing else leads back to it."""
+        return (self.installing or self.pending is not None or self.runtime_wait is not None
+                or self.stack.currentWidget() is self.updating and self.update_thread is not None)
 
     def must_stay(self) -> bool:
-        """True (and says so) while the page on screen can't be left: an install running, a program waiting
-        to be picked, an update. Nothing else leads back to it."""
-        if self.thread is not None or self.pending is not None or self.stack.currentWidget() is self.updating:
+        """busy_page, and says so."""
+        if self.busy_page():
             self.flash("Finish what's running first")
             return True
         return False
 
-    def _focus_changed(self, _old, _new) -> None:
+    def go(self, page: Page) -> None:
+        self.stack.setCurrentWidget(page)
+        self.show_top()
+        page.enter()
+        self.update_hints()
+
+    def show_top(self) -> None:
+        """The bar across the top, for the page on screen."""
+        page = self.stack.currentWidget()
+        if page is self.app or page is self.browser and self.pending is None:
+            self.top.show_back(dict(TABS)[self.tab if page is self.app else "home"])
+        elif page in (self.progress, self.pick, self.updating, self.browser):
+            self.top.show_nothing()
+        else:
+            self.top.show_tabs(self.tab)
+        self.top.tabs.pills["mine"].set_count(len(self.waiting()))
+        self.refresh_space()
+
+    def refresh_space(self) -> None:
+        """The bar's right side: what is being done, else the room left on the Deck."""
+        text = f"{core.human_size(core.free_space(self.paths.root))} free"
+        if self.jobs:
+            app_id, job = next(iter(self.jobs.items()))
+            text = f"{self.deck.name(app_id)}…" + (f"  {job.pct}%" if job.pct >= 0 else "")
+            text += f"  +{len(self.jobs) - 1}" if len(self.jobs) > 1 else ""
+        self.top.right.setText(text)
+
+    def _focus_changed(self, _old, new) -> None:
+        page = self.stack.currentWidget()
+        if isinstance(page, TabPage) and new is not None and new.isVisible() and page.isAncestorOf(new):
+            page.focus_moved(new)
         self.update_hints()
 
     def update_hints(self) -> None:
@@ -194,54 +244,138 @@ class MainWindow(QMainWindow):
                 isinstance(QApplication.focusWidget(), QLineEdit) else ""
             self.hint_bar.set_hints(page.hints(), note)
 
-    def go(self, page: Page) -> None:
-        self.stack.setCurrentWidget(page)
-        page.enter()
-        self.update_hints()
-
-    def refresh_space(self) -> None:
-        self.hub.refresh_space()
-
-    def go_home(self) -> None:
-        """The Install section (where a finished or cancelled install lands)."""
-        self.go(self.home)
-
-    def go_hub(self) -> None:
-        """The front door: the six sections, with the one you just left picked (so B and A take you straight back)."""
-        if self.stack.currentWidget() is not self.hub:
-            self.hub.came_from = self.section_of(self.stack.currentWidget())
-        self.go(self.hub)
-
-    def show_start(self) -> None:
-        self.go(self.start)
-
-    def open_addon(self, app_id: str) -> None:
-        """The section that lists that app (Games, Tools or Stream), with it picked (A then opens it)."""
-        t = versions.tracked(app_id)
-        page, show = {"stores": (self.stores, self.show_stores), "stream": (self.streaming, self.show_streaming)}.get(
-            t.section if t is not None else "", (self.addons, self.show_addons))
-        show()
-        if self.stack.currentWidget() is page:
-            select_row(page.list, app_id)
-
-    def page_list(self, direction: int) -> None:
-        """L1 / R1: jump a screenful up (-1) or down (1) the list the controller is on, or else the page's list."""
-        w = QApplication.focusWidget()
-        if not isinstance(w, QListWidget):
-            page = self.stack.currentWidget()
-            w = next((x for x in page.findChildren(QListWidget) if x.isVisible() and x.count()), None) \
-                if page is not None else None
-        if w is None or not w.count():
+    def page_down(self, direction: int) -> None:
+        """L2 / R2: jump a screenful up (-1) or down (1) in what scrolls on this page."""
+        page, w = self.stack.currentWidget(), QApplication.focusWidget()
+        area = page.findChild(Scroller)
+        if area is None:
+            self._page_list(page, w, direction)
             return
-        first = Nav.next_row(w, 0, 1)
+        there = [x for x in focusable(self) if scroller_of(x) is area]
+        if not there:
+            return
+
+        def middle(x: QWidget) -> tuple[int, int]:
+            at = x.mapTo(area.widget(), x.rect().center())
+            return at.x(), at.y()
+
+        x0, y0 = middle(w) if w in there else (0, area.goal())
+        goal = y0 + direction * area.viewport().height() * 0.8
+        there = [x for x in there if (middle(x)[1] - y0) * direction > 4]
+        if there:
+            min(there, key=lambda x: (abs(middle(x)[1] - goal), abs(middle(x)[0] - x0))).setFocus()
+
+    @staticmethod
+    def _page_list(page: QWidget, w: QWidget | None, direction: int) -> None:
+        """The same, in a list."""
+        if not isinstance(w, QListWidget):
+            w = next((x for x in page.findChildren(QListWidget) if x.isVisible() and x.count()), None)
+        first = Nav.next_row(w, 0, 1) if w is not None else None
         if first is None:
             return
         step = max(3, w.viewport().height() // max(1, w.sizeHintForRow(first)) - 1)
         target = max(0, min(w.count() - 1, max(w.currentRow(), 0) + direction * step))
-        # (a heading can't be picked: the nearest row that can, that way, else the other way)
+        # (a row that can't be picked is passed over: the nearest one that can, that way, else the other way)
         row = Nav.next_row(w, target, direction)
         w.setCurrentRow(row if row is not None else Nav.next_row(w, target, -direction))
         w.setFocus()
+
+    # ── what is on the Deck, and what is being done with it ──────────────
+
+    def look_at_deck(self) -> None:
+        busy = self.pending.compat_dir if self.pending is not None else None
+        self.deck = shelf.OnDeck(self.paths, self.have, self.flatpaks, busy)
+
+    def changed(self) -> None:
+        """Something about the apps changed: look again, and show it on the page that is open."""
+        self.look_at_deck()
+        self.show_page_again()
+
+    def show_page_again(self) -> None:
+        page = self.stack.currentWidget()
+        if isinstance(page, Page):
+            page.refresh()
+        self.show_top()
+        self.update_hints()
+        focus = QApplication.focusWidget()
+        if Sheet.current is None and isinstance(page, (TabPage, AppPage)) and (focus is None or not focus.isVisible()):
+            page.enter()  # (what the controller was on is gone)
+
+    def measured(self, key: str) -> None:
+        """The room a program takes is known now."""
+        page = self.stack.currentWidget()
+        if page is self.mine:
+            self.mine.show_job(key)
+        elif page is self.app and self.deck.id_of_key(key) == self.app.app_id:
+            self.app.refresh()
+
+    def run_job(self, app_id: str, text: str, fn, done: Callable, kind: str, title: str = "",
+                failed: Callable[[str], None] | None = None) -> None:
+        """Do something with an app in the background; how far it is shows wherever the app does. `title`: what to say
+        when it doesn't work ("Couldn't set up Arcadia"). `failed`: or what to do then."""
+        name = self.deck.name(app_id)
+        job = self.jobs[app_id] = Job(text)
+
+        def show() -> None:
+            page = self.stack.currentWidget()
+            if isinstance(page, (TabPage, AppPage)):
+                page.show_job(app_id)
+            self.refresh_space()
+
+        def said(words: str) -> None:
+            job.text = words
+            show()
+
+        def moved(pct: int) -> None:
+            job.pct = pct
+            show()
+
+        def over() -> None:
+            if self.jobs.get(app_id) is job:
+                del self.jobs[app_id]
+
+        def finished(result) -> None:
+            over()
+            done(result)
+            self.changed()
+
+        def broke(message: str) -> None:
+            over()
+            self.changed()
+            if failed is not None:
+                failed(message)
+                return
+            head, _, rest = message.partition("\n\n")
+            self.tell(title or f"Couldn't set up {name}", head, rest)
+
+        self.run_worker(fn, finished, broke, status=said, kind=kind, progress=moved)
+        self.show_page_again()
+
+    def tell(self, title: str, text: str, detail: str = "") -> None:
+        """Something you have to know: it stays until you close it."""
+        Sheet.ask(self, title, text, ("Close",), detail=detail)
+
+    def arrived(self, app_id: str, flatpak: str = "") -> None:
+        """An app was just installed: it's on the Deck (its version is read in a moment)."""
+        self.have = {app_id: "", **self.have}
+        if flatpak and self.flatpaks is not None:
+            self.flatpaks = self.flatpaks | {flatpak}
+        self.changed()
+
+    def gone(self, app_id: str, flatpak: str = "") -> None:
+        """An app was just uninstalled."""
+        self.have = {i: v for i, v in self.have.items() if i != app_id}
+        if self.flatpaks is not None:
+            self.flatpaks = self.flatpaks - {flatpak or shelf.flatpak_of(app_id), f"local:{app_id}"}
+        if self.addon_updates.pop(app_id, None) is not None:
+            updates.forget(self.paths, app_id)
+        self.changed()
+
+    def added(self, app: core.App, app_id: str) -> None:
+        """An app was set up in Steam: its artwork, and where to find it."""
+        self._write_art(app, artwork.load_icon(app.icon))
+        self.changed()
+        self._say_added(app)
 
     def edit_text_with_keyboard(self, field: QLineEdit) -> None:
         """A on a text box. In Game Mode there is no keyboard, so Steam's own is brought up (it types into the box).
@@ -285,8 +419,10 @@ class MainWindow(QMainWindow):
             page.y()
         elif action in ("start", "select"):
             self.open_menu()
-        elif action in ("lb", "rb"):  # L1 / R1: a screenful up or down the list
-            self.page_list(-1 if action == "lb" else 1)
+        elif action in ("lb", "rb"):
+            self.step_tab(-1 if action == "lb" else 1)
+        elif action in ("lt", "rt"):
+            self.page_down(-1 if action == "lt" else 1)
 
     def flash(self, text: str, ms: int = 2600, tone: str = ""):
         """A notification: `tone` (success, warning, info…) is guessed from the words when not given. Returns it, for
@@ -380,21 +516,22 @@ class MainWindow(QMainWindow):
             notes.append("Free space looks tight — installed games usually take more room than their "
                          "installer.")
         line = self.protondb_line(name)
-        text = (f"{breakable(installer)}\n\nInstaller: {core.human_size(size_b)}   ·   "
-                f"Free space: {core.human_size(free_b)}")
-        text += f"\n{line}\n\n" if line else "\n\n"
+        facts = (("Installer", core.human_size(size_b), ""), ("Free space", core.human_size(free_b), ""))
+        icon = self.home.icon_of(installer)
+        text = f"{breakable(installer)}\n\n" + (f"{line}\n\n" if line else "")
         text += "\n".join(f"⚠  {n}" for n in notes) + ("\n\n" if notes else "")
         text += ("The installer opens next — click through it as usual. Deckhand then finds the program "
                  "and adds it to Steam.")
         if core.quiet_args(installer) is not None:
             text += ("\n\nQuick install lets the installer use its own default choices, so there is nothing to "
                      "click. Choose Install if you want to pick the folder or options yourself.")
-            choice = Sheet.ask(self, f"Install {name}?", text, ("Quick install", "Install", "Cancel"))
+            choice = Sheet.ask(self, f"Install {name}?", text, ("Quick install", "Install", "Cancel"), icon=icon,
+                               facts=facts)
             if choice in (0, 1):
                 self.start_install(installer, quiet=choice == 0)
                 return True
             return False
-        if Sheet.ask(self, f"Install {name}?", text, ("Install", "Cancel")) == 0:
+        if Sheet.ask(self, f"Install {name}?", text, ("Install", "Cancel"), icon=icon, facts=facts) == 0:
             self.start_install(installer)
             return True
         return False
@@ -419,13 +556,14 @@ class MainWindow(QMainWindow):
         self.run_worker(lambda _s: core.extract_archive(archive, dest), done, failed, kind="unpack")
 
     def start_install(self, installer: Path, allow_no_container: bool = False, name: str = "",
-                      quiet: bool = False) -> None:
+                      quiet: bool = False, app_id: str = "") -> None:
+        """`app_id`: the store whose page it was started from ("" for a setup file you picked)."""
         if self.thread is not None:
             return
+        self.installing, self.install_from = True, app_id
         installer = Path(installer)
         self.current_installer, self.current_name, self.current_quiet = installer, name, quiet
         self.progress.reset(installer, name)
-        self.go(self.progress)
         t = InstallThread(installer, self.paths, allow_no_container, name, quiet)
         t.status.connect(lambda text: self.progress.on_status(text, t.job.stage))
         t.log.connect(self.progress.log.appendPlainText)
@@ -434,7 +572,17 @@ class MainWindow(QMainWindow):
         t.cancelled.connect(self.on_cancelled)
         t.finished.connect(self._thread_finished)
         self.thread, self.job = t, t.job
+        self.go(self.progress)
         t.start()
+
+    def leave_install(self) -> None:
+        """An install didn't happen after all: back to where it was started from."""
+        self.installing = False
+        self.look_at_deck()
+        if self.install_from:
+            self.open_app(self.install_from)
+        else:
+            self.go_home()
 
     def _thread_finished(self) -> None:
         if self.job:
@@ -456,23 +604,22 @@ class MainWindow(QMainWindow):
         installer, name = self.current_installer, self.current_name
         quiet = getattr(self, "current_quiet", False)
         self.progress.reset(installer, name)
+        self.runtime_wait = timer = QTimer(self)
         self.go(self.progress)
         self.progress.status.setText("Waiting for Steam to download the Steam Linux Runtime… (choose Install in "
                                      "Steam's window if it's asking). The install carries on by itself.")
-        started = time.time()
-        timer = QTimer(self)
-        self.runtime_wait = timer
+        started, app_id = time.time(), self.install_from
 
         def check() -> None:
             if core.container_installed(appid) is not None:
                 timer.stop()
                 self.runtime_wait = None
                 self.flash("The Steam Linux Runtime is ready: installing now")
-                self.start_install(installer, name=name, quiet=quiet)
+                self.start_install(installer, name=name, quiet=quiet, app_id=app_id)
             elif time.time() - started > 45 * 60:
                 timer.stop()
                 self.runtime_wait = None
-                self.go_home()
+                self.leave_install()
                 Sheet.ask(self, "Still waiting for Steam", "The Steam Linux Runtime hasn't finished downloading. "
                           "Check Steam's Downloads, then run the install again.", ("Close",))
 
@@ -480,12 +627,12 @@ class MainWindow(QMainWindow):
         timer.start(4000)
 
     def cancel_install(self) -> None:
-        if getattr(self, "runtime_wait", None) is not None:  # (waiting for Steam, nothing running yet)
+        if self.runtime_wait is not None:  # (waiting for Steam, nothing running yet)
             self.runtime_wait.stop()
             self.runtime_wait = None
             self.progress.stop()
             self.drop_download(self.current_installer)
-            self.go_home()
+            self.leave_install()
             self.flash("Install cancelled")
             return
         if not self.thread:
@@ -511,12 +658,12 @@ class MainWindow(QMainWindow):
     def on_cancelled(self) -> None:
         self.progress.stop()
         self.drop_download(self.current_installer)
-        self.go_home()
+        self.leave_install()
         self.flash("Install cancelled")
 
     def on_failed(self, message: str) -> None:
         self.progress.stop()
-        self.go_home()
+        self.leave_install()
         if not message.startswith("NO_CONTAINER:"):  # (that one can be continued with the same file)
             self.drop_download(self.current_installer)
         if message == "NO_RUNTIME":
@@ -535,7 +682,7 @@ class MainWindow(QMainWindow):
                                ("Install it", "Continue without it", "Cancel"))
             if choice == 1 and self.current_installer:
                 self.start_install(self.current_installer, allow_no_container=True, name=self.current_name,
-                                   quiet=getattr(self, "current_quiet", False))
+                                   quiet=getattr(self, "current_quiet", False), app_id=self.install_from)
                 return
             if choice == 0 and self.current_installer:
                 QDesktopServices.openUrl(QUrl(f"steam://install/{appid}"))
@@ -547,7 +694,7 @@ class MainWindow(QMainWindow):
         Sheet.ask(self, "Install failed", head, ("Close",), detail=rest)
 
     def on_installed(self, pending: core.PendingInstall) -> None:
-        self.pending = pending
+        self.pending, self.installing = pending, True
         cands = pending.candidates
         if core.is_confident(cands, pending.installer):
             self.finish_install(cands[0].exe, core.best_name(pending, cands[0]))
@@ -591,7 +738,7 @@ class MainWindow(QMainWindow):
             core.remove_tree(self.pending.compat_dir)
             self.drop_download(self.pending.installer)
             self.pending = None
-        self.go_home()
+        self.leave_install()
 
     def finish_install(self, exe: Path | Callable[[], Path], name: str, icon_from: Path | None = None) -> None:
         """Finish in the background. `exe` may be a function producing it (e.g. copying a portable
@@ -615,14 +762,16 @@ class MainWindow(QMainWindow):
             self.progress.stop()
             self._write_art(app, icon_img)
             self.drop_download(pending.installer)
+            self.installing = False
+            self.look_at_deck()
             self.done.load(app)
             self.go(self.done)
 
         def failed(message: str) -> None:
             self.progress.stop()
             self.drop_download(pending.installer)
+            self.leave_install()
             Sheet.ask(self, "Couldn't finish", message, ("Close",))
-            self.go_home()
 
         self.run_worker(run, finished, failed, status=lambda text: self.progress.on_status(text, "steam"))
 
@@ -655,20 +804,23 @@ class MainWindow(QMainWindow):
         if w.kind == "versions" and self.read_again or w.kind in CHANGES_APPS:
             self.read_versions()
         if w.kind == "addon-updates":
-            self.show_versions()  # (its answer came while it still counted as checking)
+            self.show_page_again()  # (its answer came while it still counted as checking)
 
     # ── versions ─────────────────────────────────────────────────────────
 
     def read_versions(self) -> None:
-        """Read which versions are on the Deck, in the background (apps update themselves, and Discover updates them)."""
+        """Read which apps are on the Deck, and in which version, in the background (apps update themselves, and Discover
+        installs, updates and removes them too)."""
         if self.closing:
             return
         self.read_again = self.busy_with_quietly("versions")  # (something changed while they were being read)
         if not self.read_again:
-            self.run_worker(lambda _s: versions.on_deck(self.paths), self.got_versions, lambda _m: None,
+            self.run_worker(lambda _s: read_deck(self.paths), lambda got: self.got_versions(*got), lambda _m: None,
                             kind="versions")
 
-    def got_versions(self, have: dict[str, str]) -> None:
+    def got_versions(self, have: dict[str, str], flatpaks: set[str] | None = None) -> None:
+        if self.read_again:  # (it changed meanwhile: what is read next is right)
+            return
         if have != self.paths.state().get(versions.HERE):
             self.paths.remember(**{versions.HERE: have})
         # An update that is no longer one: the app went, or was updated from somewhere else.
@@ -677,17 +829,11 @@ class MainWindow(QMainWindow):
         for i in over:
             del self.addon_updates[i]
             updates.forget(self.paths, i)
-        if have == self.have and not over:
+        if have == self.have and (flatpaks is None or flatpaks == self.flatpaks) and not over:
             return
         self.have = have
-        self.show_versions()
-
-    def show_versions(self) -> None:
-        """Something about versions changed: show it, on the page that is open."""
-        self.hub.refresh()
-        page = self.stack.currentWidget()
-        if page in (self.stores, self.addons, self.streaming, self.updates):
-            page.refresh()
+        self.flatpaks = flatpaks if flatpaks is not None else self.flatpaks
+        self.changed()
 
     def waiting(self) -> dict[str, str]:
         """Everything with an update: id → its version, Deckhand first."""
@@ -696,7 +842,10 @@ class MainWindow(QMainWindow):
 
     def info(self, app_id: str, state: dict | None = None) -> versions.Info:
         """One app's versions: on the Deck, and the newest. `state`: the remembered state, when it's at hand."""
-        return versions.info(app_id, self.have, self.waiting(), self.paths.state() if state is None else state)
+        info = versions.info(app_id, self.have, self.waiting(), self.paths.state() if state is None else state)
+        if info.state == versions.MISSING and self.deck.here(app_id):  # (its version hasn't been read, or can't be)
+            return replace(info, state=versions.UNKNOWN)
+        return info
 
     def _write_art(self, app: core.App, icon_img: QImage | None) -> None:
         key = artwork.app_art_key(app.id)
@@ -866,112 +1015,63 @@ class MainWindow(QMainWindow):
 
     def add_to_steam(self, app: core.App) -> None:
         """Put an installed program (back) into Steam — e.g. if a Steam restart dropped it."""
-        self.flash(f"Adding {app.name} to Steam…")
-
         def run(_status) -> core.App:
             core.add_to_steam(app)
             return app
 
         def finished(a: core.App) -> None:
-            how = a.steam_added
-            if how in ("live", "file", "requested"):
+            if a.steam_added in ("live", "file", "requested"):
                 self._write_art(a, artwork.load_icon(a.icon))
             else:
                 self.library.upsert(a)
-            if how == "live":
-                self.flash(f"{a.name} is in your Steam library")
-            elif how == "file":
-                self.flash(f"{a.name} will be in your Steam library when Steam starts")
-            elif how == "requested":
-                self.flash(f"Sent {a.name} to Steam — look in your library under Non-Steam", ms=5000)
-            elif how == "unavailable":
-                Sheet.ask(self, "Couldn't reach Steam", "Steam didn't respond, so nothing was added.\n\n"
-                          + close_steam_first(), ("Close",))
-            else:
-                Sheet.ask(self, "Couldn't add to Steam", "No Steam account was found on this Deck.", ("Close",))
-            if self.stack.currentWidget() is self.installed:
-                self.installed.enter()
-            elif self.stack.currentWidget() is self.stores:
-                self.stores.refresh()
+            self.changed()
+            self._say_added(a)
 
-        if self.busy_with("steam"):
-            return
-        self.run_worker(run, finished, lambda m: Sheet.ask(self, "Couldn't add to Steam", m, ("Close",)),
-                        kind="steam")
+        if not self.busy_with("steam"):
+            self.run_job(self.deck.id_of(app), f"Adding {app.name} to Steam…", run, finished, "steam",
+                         "Couldn't add to Steam")
 
-    def show_addons(self) -> None:
-        if self.thread is not None:
-            self.flash("Finish the install first")
-            return
-        self.go(self.addons)
-
-    def show_streaming(self) -> None:
-        if self.thread is not None:
-            self.flash("Finish the install first")
-            return
-        self.go(self.streaming)
-
-    def show_stores(self) -> None:
-        if self.thread is not None:
-            self.flash("Finish the install first")
-            return
-        self.go(self.stores)
-
-    def _say_added(self, app: core.App, retry: str) -> None:
-        """Where an app that was just set up stands in Steam. `retry`: where to add it again from."""
+    def _say_added(self, app: core.App) -> None:
+        """Where an app that was just set up stands in Steam."""
         msg = {"live": f"{app.name} is in your Steam library",
                "file": f"{app.name} will be in your Steam library when Steam starts",
                "requested": f"Sent {app.name} to Steam — look in your library under Non-Steam"}
         if app.steam_added in msg:
             self.flash(msg[app.steam_added], ms=5000)
         elif app.steam_added == "unavailable":
-            Sheet.ask(self, "Couldn't reach Steam", "Steam didn't respond, so nothing was added.\n\n"
-                      + close_steam_first(retry), ("Close",))
+            self.tell("Couldn't reach Steam", "Steam didn't respond, so nothing was added.\n\n"
+                      + close_steam_first(f"My apps → {app.name} → Add to Steam"))
         else:
-            Sheet.ask(self, "Couldn't add to Steam", "No Steam account was found on this Deck.", ("Close",))
+            self.tell("Couldn't add to Steam", "No Steam account was found on this Deck.")
 
     def set_up_store(self, s: stores.Store) -> None:
         """A store's Linux app (Heroic, itch): from Flathub if needed, into Steam."""
-        page = self.stores
-        page.status.setText(f"Setting up {s.name}…")
+        if self.busy_with("store"):
+            return
 
         def finished(app: core.App) -> None:
-            page.status.setText("")
-            page.show_progress(None)
-            page.installed = None  # re-read: something may have been installed
-            self._write_art(app, artwork.load_icon(app.icon))
-            self._say_added(app, f"Games → {s.name}")
-            if self.stack.currentWidget() is page:
-                page.refresh()
+            self.arrived(s.id, "" if f"local:{s.id}" in (self.flatpaks or ()) else s.app)
+            self.added(app, s.id)
 
-        self.run_worker(lambda status: stores.set_up(s, self.paths, status), finished, page._failed(s.name),
-                        status=page.status.setText, kind="store", progress=page.show_progress)
+        self.run_job(s.id, f"Setting up {s.name}…", lambda status: stores.set_up(s, self.paths, status), finished,
+                     "store")
 
     def set_up_stream(self, svc: streaming.Service, better_xcloud: bool | None = None,
                       browser: str | None = None) -> None:
-        page = self.streaming
-        page.status.setText(f"Setting up {svc.name}…")
+        """A streaming service: what it runs in from Flathub if needed, into Steam."""
+        if self.busy_with("stream"):
+            return
 
         def finished(app: core.App) -> None:
-            page.status.setText("")
-            page.show_progress(None)
-            page.installed = None  # re-read: something may have been installed
+            uses = streaming.uses(svc, self.flatpaks or set(), bool(better_xcloud), browser or "")
+            if not uses.startswith("local:"):
+                self.arrived(versions.by_flatpak(uses), uses)
             addons.remember_updated(self.paths, svc.id)
-            self._write_art(app, artwork.load_icon(app.icon))
-            self._say_added(app, "☰ Menu → Game streaming")
-            if self.stack.currentWidget() is page:
-                page.refresh()
+            self.added(app, svc.id)
 
-        def failed(message: str) -> None:
-            page.status.setText("")
-            page.show_progress(None)
-            head, _, rest = message.partition("\n\n")
-            Sheet.ask(self, f"Couldn't set up {svc.name}", head, ("Close",), detail=rest)
-
-        self.run_worker(lambda status: streaming.set_up(svc, self.paths, status, better_xcloud=better_xcloud,
-                                                        browser=browser),
-                        finished, failed,
-                        status=page.status.setText, kind="stream", progress=page.show_progress)
+        self.run_job(svc.id, f"Setting up {svc.name}…",
+                     lambda status: streaming.set_up(svc, self.paths, status, better_xcloud=better_xcloud,
+                                                     browser=browser), finished, "stream")
 
     def refresh_better_xcloud(self) -> None:
         """Keep Better xCloud current for someone who has it on, even if they only open Deckhand."""
@@ -983,77 +1083,35 @@ class MainWindow(QMainWindow):
                         lambda r: self.flash(r.message) if r.status == "updated" else None,
                         lambda _m: None, kind="better-xcloud")
 
-    def check_leftovers(self) -> None:
-        """Offer to delete prefixes left by interrupted installs (sized in the background)."""
-        kept = set(self.paths.state().get("kept_leftovers", []))
-        dirs = [d for d in core.orphan_prefixes(self.paths) if d.name not in kept and not core.prefix_in_use(d)]
-        if not dirs or self.busy_with_quietly("leftovers"):
-            return
-
-        def finished(sizes: list[tuple[Path, int]]) -> None:
-            # An install may have started meanwhile: never offer its prefix.
-            busy = {self.pending.compat_dir.resolve()} if self.pending else set()
-            if self.thread is not None or Sheet.current is not None:
-                return
-            left = [(d, n) for d, n in sizes if d.exists() and d.resolve() not in busy
-                    and d in core.orphan_prefixes(self.paths)]
-            if not left:
-                return
-            total = sum(n for _d, n in left)
-            names = "\n".join(f"•  {d.name}  ({core.human_size(n)})" for d, n in left[:8])
-            if len(left) > 8:
-                names += f"\n…and {len(left) - 8} more"
-            choice = Sheet.ask(self, "Unfinished installs",
-                               f"These are left over from installs that didn't finish (for example, Deckhand "
-                               f"was closed during the install). Nothing in Steam uses them.\n\n{names}\n\n"
-                               f"Delete them to free {core.human_size(total)}, or look at them one by one — an "
-                               "install that got far enough can still be finished.",
-                               ("Delete all", "Keep", "Look at them"), primary=2, danger=(0,))
-            if choice == 0:
-                self.flash(f"Freed {core.human_size(sum(n for d, n in left if core.remove_tree(d)))}")
-                self.refresh_space()
-            elif choice == 1:
-                self.paths.remember(kept_leftovers=sorted(kept | {d.name for d, _n in left}))
-            elif choice == 2:
-                self.paths.remember(kept_leftovers=sorted(kept | {d.name for d, _n in left}))  # listed there now
-                self.show_installed()
-
-        self.run_worker(lambda _s: [(d, core.dir_size(d)) for d in dirs], finished, lambda _m: None,
-                        kind="leftovers")
-
-    def leftover_chosen(self, compat: Path, size: int | None) -> None:
-        """An unfinished install: finish it (find what it installed) or delete it."""
-        if self.thread is not None or self.busy:
-            self.flash("Finish what's running first")
-            return
-        name = core.load_install_info(compat).get("name") or compat.name
+    def delete_leftover(self, compat: Path, size: int | None) -> None:
+        """What an install that didn't finish left on the Deck."""
         if core.prefix_in_use(compat):
-            Sheet.ask(self, name, "Its installer is still running (Deckhand was closed while it ran). Let it "
-                      "finish, then come back here to add the program to Steam.", ("Close",))
+            self.flash("Its installer is still running")
             return
-        freed = f" and free {core.human_size(size)}" if size else ""
-        choice = Sheet.ask(self, name, "This install didn't finish: Deckhand was closed before the program "
-                           f"was added to Steam. Finish setting it up, or delete it{freed}.",
-                           ("Finish setup", "Delete", "Cancel"), primary=0, danger=(1,))
-        if choice == 1:
-            gone = core.remove_tree(compat)
+
+        def finished(gone: bool) -> None:
+            self.mine.forget(f"leftover:{compat.name}")
             self.flash("Some of it couldn't be deleted: restart the Deck, then try again" if not gone else
                        f"Deleted — freed {core.human_size(size)}" if size else "Deleted")
-            self.refresh_space()
-            self.installed.enter()
-        elif choice == 0:
-            pending = core.resume_install(self.paths, compat)
-            if pending is None:
-                if Sheet.ask(self, name, "No program was installed in it. Delete it?", ("Delete", "Keep"),
-                             danger=(0,)) == 0:
-                    core.remove_tree(compat)
-                    self.refresh_space()
-                    self.installed.enter()
-                return
-            self.job = core.Installer(pending.installer, self.paths, runtime=pending.runtime)
-            self.pending = pending
-            self.progress.reset(pending.installer)
-            self.on_installed(pending)
+
+        self.run_job(f"leftover:{compat.name}", "Deleting it…", lambda _s: core.remove_tree(compat), finished, "uninstall",
+                     "Couldn't delete it")
+
+    def finish_leftover(self, compat: Path) -> None:
+        """An unfinished install: find what it installed, and go on from there."""
+        if self.busy_page() or any(w.kind not in ALONGSIDE_INSTALL for w in self.workers):
+            self.flash("Finish what's running first")
+            return
+        pending = core.resume_install(self.paths, compat)
+        if pending is None:
+            if Sheet.ask(self, self.deck.name(f"leftover:{compat.name}"), "No program was installed in it. Delete it?",
+                         ("Delete", "Keep"), danger=(0,)) == 0:
+                self.delete_leftover(compat, self.mine.sizes.get(f"leftover:{compat.name}"))
+            return
+        self.job = core.Installer(pending.installer, self.paths, runtime=pending.runtime)
+        self.current_installer, self.install_from = pending.installer, ""
+        self.progress.reset(pending.installer)
+        self.on_installed(pending)
 
     def busy_with_quietly(self, kind: str) -> bool:
         return any(getattr(w, "kind", "") == kind for w in self.workers)
@@ -1164,24 +1222,19 @@ class MainWindow(QMainWindow):
         if Sheet.current is not None:
             return
 
-        def look_again() -> None:
-            if self.must_stay():
-                return
-            self.go_home()
-            self.flash("Checked Downloads, Desktop and SD cards")
-
         def about() -> None:
-            Sheet.ask(self, f"Deckhand {__version__}",
+            Sheet.ask(self, "Deckhand",
                       "Installs Windows programs and games on Steam Deck and adds them to your Steam library.\n\n"
-                      f"Installed programs: {self.paths.prefixes}\nInstall logs: {self.paths.logs}", ("Close",))
+                      f"Installed programs: {self.paths.prefixes}\nInstall logs: {self.paths.logs}", ("Close",),
+                      facts=(("Deckhand", __version__, ""), ("SteamOS", core.steamos_version() or "Not found", ""),
+                             ("Free space", core.human_size(core.free_space(self.paths.root)), "")))
 
         def any_saves() -> bool:
             return not self.busy_with_quietly("saves") and any(
                 saves.has_saves(a) for a in self.library.load() if a.kind == "program" and a.prefix)
 
-        waiting = len(self.waiting())
-        deck = [(f"Updates ({waiting} ready)" if waiting else "Versions and updates", self.show_updates),
-                ("Free up space", self.free_up_space), ("Look for installers again", look_again)]
+        deck = [("Check for updates", self.check_from_menu), ("Free up space", self.free_up_space),
+                ("Install from a file", lambda: self.must_stay() or self.browse_installers())]
         if any_saves():
             deck.insert(2, ("Back up all saves", self.back_up_all_saves))
         steam = [("Add Deckhand to Steam", self.add_self_to_steam),
@@ -1199,20 +1252,6 @@ class MainWindow(QMainWindow):
             items[choice][1]()
 
     # ── uninstalling ─────────────────────────────────────────────────────
-
-    def installed_count(self) -> int:
-        """How many programs and apps Installed programs lists, from what was last read about the apps on the Deck."""
-        apps = self.library.load()
-        here = {t.app for t in map(versions.tracked, self.have) if t is not None and t.app}
-        entries = {a.id for a in apps}
-        return (len(apps) + len(streaming.unlisted(self.paths, apps, here))
-                + sum(f"addon-{a.id}" not in entries and addons.appimage(a) is not None for a in addons.ADDONS))
-
-    def show_installed(self) -> None:
-        if self.thread is not None:
-            self.flash("Finish the install first")
-            return
-        self.go(self.installed)
 
     def uninstall(self, app: core.App, size: int | None = None) -> None:
         addon = addons.addon(app.id.removeprefix("addon-")) if app.kind == "addon" else None
@@ -1241,8 +1280,7 @@ class MainWindow(QMainWindow):
         if choice not in range(len(buttons) - 1):
             return
         back_up = has_saves and choice == 1
-        # Deleting a big game can take a while: do it in the background (the list shows it's going).
-        busy = self.flash(f"Uninstalling {app.name}…", ms=60_000)
+        app_id = self.deck.id_of(app)
 
         def run(_status) -> bool:
             if back_up:
@@ -1250,75 +1288,57 @@ class MainWindow(QMainWindow):
             return core.uninstall(app, self.paths)
 
         def finished(left_in_steam: bool) -> None:
-            self.toast.dismiss(busy)
-            self.installed.forget_pin(app.id)
-            self.installed.sizes.pop(app.id, None)
+            self.mine.forget(app.id)
             msg = f"{app.name} uninstalled"
             if size:
                 msg += f" — freed {core.human_size(size)}"
             if back_up:
                 msg += " (saves backed up)"
             self.flash(msg)
-            self.refresh_space()
-            if self.stack.currentWidget() is self.installed:
-                if self.library.load() or core.orphan_prefixes(self.paths):
-                    self.installed.enter()
-                else:
-                    self.go_home()
-            elif self.stack.currentWidget() is self.stores:
-                self.stores.refresh()
+            self.gone(app_id)
             if left_in_steam:
-                Sheet.ask(self, msg, LEFT_IN_STEAM, ("Close",))
+                self.tell(msg, LEFT_IN_STEAM)
 
         def failed(message: str) -> None:
-            self.toast.dismiss(busy)
-            self.installed.sizes.pop(app.id, None)  # (some of it may be gone: counted again)
-            if self.stack.currentWidget() is self.installed:
-                self.installed.refresh()
-            Sheet.ask(self, "Couldn't uninstall", message, ("Close",))
+            self.mine.sizes.pop(app.id, None)  # (some of it may be gone: counted again)
+            self.tell("Couldn't uninstall", message)
 
-        self.run_worker(run, finished, failed, kind="uninstall")
+        # (Deleting a big game can take a while.)
+        self.run_job(app_id, f"Uninstalling {app.name}…", run, finished, "uninstall", failed=failed)
 
-    def _uninstall_in_background(self, name: str, work: Callable[[], bool], said: str = "", kind: str = "uninstall",
-                                 after: Callable[[], None] = lambda: None) -> None:
-        """Uninstall a Linux app (`work` says whether its shortcut was left in Steam), then list what's there again."""
-        busy = self.flash(f"Uninstalling {name}…", ms=60_000)
-
-        def list_again() -> None:
-            self.streaming.installed = self.stores.installed = self.addons.installed = None  # (read again)
-            if self.stack.currentWidget() in (self.streaming, self.stores, self.addons, self.installed):
-                self.stack.currentWidget().refresh()
-
+    def _uninstall_in_background(self, app_id: str, name: str, work: Callable[[], bool], said: str = "",
+                                 kind: str = "uninstall", after: Callable[[], None] = lambda: None,
+                                 flatpak: str | None = "") -> None:
+        """Uninstall a Linux app; `work` says whether its shortcut was left in Steam. `flatpak`: the Flathub app that goes
+        (its own when not said, None when only its shortcut goes)."""
         def finished(left_in_steam: bool) -> None:
-            self.toast.dismiss(busy)
             self.flash(said or f"{name} uninstalled")
-            self.refresh_space()
-            list_again()
+            if flatpak is None:
+                self.changed()
+            else:
+                self.gone(versions.by_flatpak(flatpak) if flatpak else app_id, flatpak)
             if left_in_steam:
-                Sheet.ask(self, said or f"{name} uninstalled", LEFT_IN_STEAM, ("Close",))
+                self.tell(said or f"{name} uninstalled", LEFT_IN_STEAM)
             after()
 
-        def failed(message: str) -> None:
-            self.toast.dismiss(busy)
-            list_again()
-            Sheet.ask(self, f"Couldn't uninstall {name}", message, ("Close",))
+        self.run_job(app_id, f"Uninstalling {name}…", lambda _s: work(), finished, kind,
+                     f"Couldn't uninstall {name}")
 
-        self.run_worker(lambda _s: work(), finished, failed, kind=kind)
-
-    def remove_from_steam(self, app: core.App) -> None:
+    def remove_from_steam(self, app: core.App, app_id: str) -> None:
         """Take only the Steam shortcut of a Linux app away."""
         if self.busy_with("uninstall"):
             return
         if Sheet.ask(self, f"Remove {app.name} from Steam?", f"Its Steam shortcut and artwork go. {app.name} stays "
                      "installed.", ("Remove from Steam", "Keep"), primary=1, danger=(0,)) == 0:
-            self._uninstall_in_background(app.name, lambda: core.uninstall(app, self.paths),
-                                          f"{app.name} removed from Steam")
+            self._uninstall_in_background(app_id, app.name, lambda: core.uninstall(app, self.paths),
+                                          f"{app.name} removed from Steam", flatpak=None)
 
     def uninstall_linux_app(self, app: core.App) -> None:
         """A store or streaming service: uninstall its app, or only remove it from Steam. A cloud service is a page in
         a browser: the browser goes only when that's asked for."""
-        have = streaming.installed_apps()
-        apps = self.library.load()
+        if self.busy_with("uninstall"):
+            return
+        app_id, have, apps = self.deck.id_of(app), self.deck.flatpaks, self.library.load()
         streaming.remember_ours(self.paths, apps, have)
         flatpak = streaming.runs(app, have)
         others = [a for a in streaming.used_by(flatpak, apps, have) if a.id != app.id] if flatpak else []
@@ -1336,7 +1356,7 @@ class MainWindow(QMainWindow):
                          if have else "Flatpak didn't say what is installed, so its app stays if it's here.")
             if Sheet.ask(self, f"Remove {app.name}?", f"Removes its Steam shortcut and artwork. {stays}",
                          ("Remove", "Keep"), primary=1, danger=(0,)) == 0:
-                self._uninstall_in_background(app.name, *only_steam)
+                self._uninstall_in_background(app_id, app.name, *only_steam, flatpak=None)
             return
 
         def both() -> bool:  # (the app first: if that fails, its shortcut is still there and works)
@@ -1349,8 +1369,9 @@ class MainWindow(QMainWindow):
                                f"Remove only {app.name}, or uninstall {what} from the Deck too (keep it if you browse "
                                f"with it yourself).", ("Remove", "Remove both", "Keep"), primary=2, danger=(0, 1))
             if choice in (0, 1):
-                self._uninstall_in_background(app.name, *(only_steam if choice == 0 else
-                                                          (both, f"{app.name} removed and {what} uninstalled")))
+                self._uninstall_in_background(app_id, app.name, *(
+                    only_steam if choice == 0 else (both, f"{app.name} removed and {what} uninstalled")),
+                    flatpak=None if choice == 0 else flatpak)
             return
         keeps = ("The games you installed with it stay in its folders" if app.kind == "store" else
                  "Its settings and sign-ins stay")
@@ -1358,10 +1379,11 @@ class MainWindow(QMainWindow):
                            f"artwork. {keeps} (~/.var/app/{flatpak}), in case you install it again.",
                            ("Uninstall", "Only the shortcut", "Keep"), primary=2, danger=(0, 1))
         if choice in (0, 1):
-            self._uninstall_in_background(app.name, *((both,) if choice == 0 else only_steam))
+            self._uninstall_in_background(app_id, app.name, *((both,) if choice == 0 else only_steam),
+                                          flatpak=flatpak if choice == 0 else None)
 
     def uninstall_addon(self, a: addons.Addon) -> None:
-        """Uninstall an app from Games or Tools (from there, or from Installed programs)."""
+        """Uninstall an add-on."""
         if self.busy_with("addon"):
             return
         yours = addons.shortcut_of_yours(a)
@@ -1374,10 +1396,10 @@ class MainWindow(QMainWindow):
         def after() -> None:
             left = addons.appimage(a)
             if left is not None:  # (the one its own installer made: ~/.local/opt/xodus-nexus)
-                Sheet.ask(self, f"{a.name} is still here", f"Its own installer put a copy in {breakable(left.parent)}. "
-                          "Use that installer's uninstall script to remove it.", ("Close",))
+                self.tell(f"{a.name} is still here", f"Its own installer put a copy in {breakable(left.parent)}. "
+                          "Use that installer's uninstall script to remove it.")
 
-        self._uninstall_in_background(a.name, lambda: addons.uninstall(a, self.paths), kind="addon", after=after)
+        self._uninstall_in_background(a.id, a.name, lambda: addons.uninstall(a, self.paths), kind="addon", after=after)
 
     def uninstall_flatpak(self, flatpak: str) -> None:
         """Uninstall a Flathub app (and the Deckhand entries that run in it, which can't work without it)."""
@@ -1388,7 +1410,7 @@ class MainWindow(QMainWindow):
         if self.busy_with("uninstall"):
             return
         what = streaming.app_name(flatpak)
-        users = streaming.used_by(flatpak, self.library.load(), streaming.installed_apps())
+        users = self.deck.users(flatpak)
         also = (f" {', '.join(u.name for u in users)} stop{'s' if len(users) == 1 else ''} working without it, so "
                 f"{'its Steam shortcut goes' if len(users) == 1 else 'their Steam shortcuts go'} too.") if users else ""
         if Sheet.ask(self, f"Uninstall {what}?", f"Removes {what} from the whole Deck.{also} Its settings and "
@@ -1401,7 +1423,7 @@ class MainWindow(QMainWindow):
             streaming.forget_ours(self.paths, flatpak)
             return any([core.uninstall(u, self.paths) for u in users])
 
-        self._uninstall_in_background(what, work)
+        self._uninstall_in_background(versions.by_flatpak(flatpak), what, work)
 
     def switch_look(self) -> None:
         """Dusk ⇄ cloud, Arcadia's two schemes. Remembered; everything drawn from now on uses it."""
@@ -1411,7 +1433,10 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(theme.STYLE)
-        self.flash("Reopen Deckhand to see the new look everywhere")
+        for part in (self.top, self.hint_bar, self.app, self.progress):
+            part.restyle()
+        self.show_page_again()
+        self.update()
 
     # ── free up space ────────────────────────────────────────────────────
 
@@ -1464,8 +1489,8 @@ class MainWindow(QMainWindow):
                          f"{biggest(folders)}. A game may have kept saves or mods in its folder.")
         unfinished = core.orphan_prefixes(self.paths)
         if unfinished:
-            lines.append(f"•  {len(unfinished)} unfinished install{'s' * (len(unfinished) != 1)}: see Installed "
-                         "programs.")
+            lines.append(f"•  {len(unfinished)} unfinished install{'s' * (len(unfinished) != 1)}: first in My "
+                         "apps.")
         groups = saves.backup_sets(self.paths)
         backups = [p for group in groups for p in group]
         older = [p for group in groups for p in group[1:]]
@@ -1508,9 +1533,7 @@ class MainWindow(QMainWindow):
                 self.flash(f"Deleted {n} {'file' if n == 1 else 'files'} — freed {core.human_size(freed)}", ms=5000)
             else:
                 self.flash(f"Freed {core.human_size(freed)}", ms=5000)
-            self.refresh_space()
-            if how == "backups" and self.stack.currentWidget() is self.installed:
-                self.installed.refresh_saves()
+            self.changed()
 
         def work(_status) -> int:
             if how == "backups":
@@ -1525,20 +1548,14 @@ class MainWindow(QMainWindow):
     def back_up_saves(self, app: core.App) -> None:
         if self.busy_with("saves"):
             return
-        busy = self.flash(f"Backing up {app.name}'s saves…", ms=60_000)
-
         def finished(archive: Path | None) -> None:
-            self.toast.dismiss(busy)
-            if self.stack.currentWidget() is self.installed:
-                self.installed.refresh_saves(app.id)
             if archive is None:
                 self.flash(f"No saves found in {app.name}'s Windows folder", ms=5000)
             else:
                 self.flash(f"Saves backed up ({core.human_size(archive.stat().st_size)})", ms=5000)
 
-        self.run_worker(lambda _s: saves.backup(app, self.paths), finished,
-                        lambda m: (self.toast.dismiss(busy),
-                                   Sheet.ask(self, "Couldn't back up the saves", m, ("Close",))), kind="saves")
+        self.run_job(self.deck.id_of(app), "Backing up its saves…", lambda _s: saves.backup(app, self.paths), finished,
+                     "saves", "Couldn't back up the saves")
 
     def back_up_all_saves(self) -> None:
         """☰ Menu → Back up all saves: back up each installed program that has saves, one after another in
@@ -1573,9 +1590,8 @@ class MainWindow(QMainWindow):
             while shown:
                 self.toast.dismiss(shown.pop())
             backed, size = result
+            self.show_page_again()
             if backed:
-                if self.stack.currentWidget() is self.installed:
-                    self.installed.refresh_saves()
                 self.flash(f"Backed up saves for {backed} program{'s' * (backed != 1)} — {core.human_size(size)}",
                            ms=5000)
             else:
@@ -1605,13 +1621,11 @@ class MainWindow(QMainWindow):
             return
 
         def finished(count: int) -> None:
-            if self.stack.currentWidget() is self.installed:
-                self.installed.refresh_saves(app.id)
             self.flash(f"Restored {count} file{'s' * (count != 1)} — play it from Steam", ms=5000)
             then()
 
-        self.run_worker(lambda _s: saves.restore(app, found[choice]), finished,
-                        lambda m: Sheet.ask(self, "Couldn't restore the saves", m, ("Close",)), kind="saves")
+        self.run_job(self.deck.id_of(app), "Putting its saves back…", lambda _s: saves.restore(app, found[choice]),
+                     finished, "saves", "Couldn't restore the saves")
 
     # ── updates ──────────────────────────────────────────────────────────
 
@@ -1628,7 +1642,7 @@ class MainWindow(QMainWindow):
 
     def _update_check_over(self) -> None:
         self.update_check = None
-        self.show_versions()
+        self.show_page_again()
 
     def updates_checked_line(self) -> str:
         """When the update list was last checked, from the time every check keeps in state; "" before any."""
@@ -1642,26 +1656,30 @@ class MainWindow(QMainWindow):
         return self.update_check is not None or self.busy_with_quietly("addon-updates")
 
     def check_updates_again(self) -> None:
-        """Updates → Check again: the page says "Checking…" until the answer is in."""
+        """Check for updates: Home and My apps say "Checking…" until the answer is in."""
         if self.updates_checking():
             return
         if updater.self_path() is not None:
             self.check_for_updates()
         self.looked_up |= set(self.have)
         self.check_addon_updates()
-        self.show_versions()
+        self.show_page_again()
 
-    def show_updates(self) -> None:
-        """What is on the Deck in which version, and the newest of each: checked again when that was a while ago."""
-        if self.must_stay():
-            return
-        self.go(self.updates)
+    def check_from_menu(self) -> None:
+        self.open_tab("mine")
+        if self.stack.currentWidget() is self.mine:
+            self.check_updates_again()
+
+    def look_up_if_old(self) -> None:
+        """My apps was opened: check for updates again when the last time is a while ago."""
         try:
             at = float(self.paths.state().get("updates_checked_at") or 0)
         except (TypeError, ValueError):
             at = 0.0
-        age = time.time() - at
-        infos = [i for i in self.updates.infos() if not i.failed]
+        if not self.looks_for_updates or self.updates_checking():
+            return
+        age, state = time.time() - at, self.paths.state()
+        infos = [i for i in (self.info(i, state) for i in versions.catalog() if i in self.have) if not i.failed]
         # (Something set up since the last check isn't known of yet; and what wasn't offered then may be now.)
         new = {i.id for i in infos if i.state == versions.UNKNOWN} - self.looked_up
         if age > CHECK_AGAIN_AFTER or new or age > 300 and any(i.state == versions.LATER for i in infos):
@@ -1686,8 +1704,7 @@ class MainWindow(QMainWindow):
         if gone:
             what = gone[0] if len(gone) == 1 else f"{len(gone)} shortcuts"
             self.flash(f"Removed {what} from your Steam library (uninstalled earlier)", 6000)
-            if self.stack.currentWidget() is self.installed:
-                self.installed.refresh()
+            self.changed()
 
     def keep_update_timer(self) -> None:
         """The background check (a systemd user timer): there when update notifications are on, gone when off."""
@@ -1705,7 +1722,7 @@ class MainWindow(QMainWindow):
                 told.pop("deckhand", None)
             return found, report
 
-        self.run_worker(look, lambda got: self.got_addon_updates(*got), lambda _m: self.show_versions(),
+        self.run_worker(look, lambda got: self.got_addon_updates(*got), lambda _m: self.show_page_again(),
                         kind="addon-updates")
 
     def got_addon_updates(self, found: list, report: updates.Report | None = None) -> None:
@@ -1716,10 +1733,10 @@ class MainWindow(QMainWindow):
         updates.remember(self.paths, mine + found, report)
         self.addon_updates = {f.id: f for f in found}
         self.have = {**{f.id: f.current for f in found}, **self.have}  # (found before the versions were read)
-        self.show_versions()
+        self.changed()
 
         def tell(title: str, _body: str) -> bool:
-            self.flash(f"{title} · see Updates on the home screen", 8000)
+            self.flash(f"{title} · see My apps", 8000)
             return True
 
         updates.notify(self.paths, found, tell)  # (each version once, here or by the background check)
@@ -1732,14 +1749,14 @@ class MainWindow(QMainWindow):
             versions.remember_newest(self.paths, {addon_id: version})
         if self.addon_updates.pop(addon_id, None) is not None:
             updates.forget(self.paths, addon_id)
-        self.show_versions()
+        self.changed()
 
     def toggle_update_notifications(self) -> None:
         on = not updates.enabled(self.paths)
         self.paths.remember(update_notifications=on)
         self.keep_update_timer()
         self.flash("Update notifications on: Deckhand checks every few hours and tells you, in Game Mode too" if on
-                   else "Update notifications off. Games and Tools still show updates when you open them", 6000)
+                   else "Update notifications off. My apps still shows updates when you open Deckhand", 6000)
 
     def start_updates(self, parts: list[str]) -> None:
         """Update Deckhand and/or the apps it updates itself, one after another on the update page. Deckhand goes last:
@@ -1757,9 +1774,11 @@ class MainWindow(QMainWindow):
         update = self.update_info if "deckhand" in parts else None
         state = self.paths.state()
         self.updating.reset([self.info(p, state) for p in parts], update.notes if update is not None else "")
-        self.go(self.updating)
+        # (One app, from its own page: back there when it's updated.)
+        self.update_from = self.app.app_id if self.stack.currentWidget() is self.app and len(parts) == 1 else ""
         self._start_update_run(UpdateRunThread(parts, update, updater.self_path() if update is not None else None,
                                                self.paths))
+        self.go(self.updating)
 
     def _start_update_run(self, t: UpdateRunThread) -> None:
         t.part.connect(self.updating.on_part)
@@ -1780,7 +1799,16 @@ class MainWindow(QMainWindow):
             self.updating.status.setText("Cancelling…")
             self.update_thread.requestInterruption()
         else:
-            self.go(self.updates)
+            self.leave_updating()
+
+    def leave_updating(self) -> None:
+        """Back to where the updates were started: an app's page, or My apps."""
+        if self.update_from:
+            self.app.load(self.update_from)
+            self.go(self.app)
+        else:
+            self.tab = "home" if self.tab == "home" else "mine"
+            self.go(self.tab_page())
 
     # Where the version of an app Deckhand downloads itself is noted, and what the download log calls it.
     DOWNLOADED = {"arcadia": ("arcadia_version", "Arcadia"), "nexus": ("nexus_version", "Nexus Launcher"),
@@ -1800,17 +1828,20 @@ class MainWindow(QMainWindow):
                 if key:
                     self.paths.remember(**{key: got.version})
                 core.record_download(self.paths, called, got.version, got.info)
-            else:
-                self.stores.installed = self.streaming.installed = self.addons.installed = None  # (read again)
             self.addon_updated(part, got.version)
             if got.app is not None:
                 self._write_art(got.app, artwork.load_icon(got.app.icon))
         self.read_versions()
         if result.cancelled:
-            self.go(self.updates)
+            self.leave_updating()
             done = [updates.label(p, g.version) for p, g in result.parts.items() if g.version]
             self.flash("Update cancelled" + (f" — {updates.joined(done)} {'was' if len(done) == 1 else 'were'} "
                                              "updated" if done else ""))
+            return
+        part, got = next(iter(result.parts.items()), ("", None))
+        if self.update_from and part != "deckhand" and got is not None and got.version:
+            self.leave_updating()
+            self.flash(f"{updates.label(part, got.version)} is installed", ms=5000)
             return
         self.updating.on_run_done(result)
 
@@ -1830,8 +1861,8 @@ class MainWindow(QMainWindow):
         exe = updater.self_path()
         apps = self.library.load()
         kept = (f"\n\nWhat you installed with it stays and keeps working from Steam ({len(apps)} "
-                f"{'thing' if len(apps) == 1 else 'things'}). To remove those too, uninstall them first, under "
-                "Installed.") if apps else ""
+                f"{'thing' if len(apps) == 1 else 'things'}). To remove those too, uninstall them first, in "
+                "My apps.") if apps else ""
         if Sheet.ask(self, "Uninstall Deckhand?", "Removes Deckhand, its app-menu entry, its update check and its "
                      f"Steam shortcut.{kept}", ("Uninstall Deckhand", "Keep"), primary=1, danger=(0,)) != 0:
             return
@@ -1877,6 +1908,7 @@ class MainWindow(QMainWindow):
                    "unavailable": "Steam didn't respond, so nothing was added.\n\n"
                                   + close_steam_first("☰ Menu → Add Deckhand to Steam"),
                    }.get(how, "No Steam account found on this device.")
+            self.changed()
             Sheet.ask(self, "Add to Steam", msg, ("Close",))
 
         icon = artwork.install_app_icon() or ""
@@ -2004,7 +2036,7 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
-        if files and self.thread is None and Sheet.current is None:
+        if files and not self.busy_page() and Sheet.current is None:
             self.confirm_install(Path(files[0]))
 
     # ── drag & drop, closing ─────────────────────────────────────────────
@@ -2018,7 +2050,7 @@ class MainWindow(QMainWindow):
         return None
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if self.stack.currentWidget() is self.home and self._dropped_installer(event):
+        if not self.busy_page() and self._dropped_installer(event):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:  # noqa: N802
@@ -2036,7 +2068,7 @@ class MainWindow(QMainWindow):
             self.thread.wait(15000)
         elif self.pending is not None:
             if Sheet.ask(self, "Quit?", "The program is installed but not in Steam yet. You can finish later "
-                         "from Installed programs.", ("Stay", "Quit"), primary=0) != 1:
+                         "from My apps.", ("Stay", "Quit"), primary=0) != 1:
                 event.ignore()
                 return
         self.closing = True
@@ -2044,7 +2076,7 @@ class MainWindow(QMainWindow):
         # mid-run takes the whole app down with it.
         if self.update_thread is not None:
             self.update_thread.requestInterruption()
-        for t in [*self.workers, self.update_thread, self.update_check, self.installed.thread]:
+        for t in [*self.workers, self.update_thread, self.update_check, self.mine.thread]:
             if t is not None:
                 try:
                     t.wait(20000)
@@ -2058,11 +2090,20 @@ class MainWindow(QMainWindow):
 # Background jobs an install can start alongside: they only read, or touch what an install never does (opening an
 # archive leads to an install; the others check what's installed, look for updates, rewrite launchers, fetch art or
 # update Steam's shortcuts). Anything else — another install, an uninstall, a fix — makes it wait.
-ALONGSIDE_INSTALL = frozenset({"unpack", "flatpaks", "store-flatpaks", "addon-flatpaks", "addon-updates", "launchers",
-                               "art", "better-xcloud", "leftovers", "steam", "protondb", "versions"})
+ALONGSIDE_INSTALL = frozenset({"unpack", "addon-updates", "launchers", "art", "better-xcloud", "steam", "protondb",
+                               "versions"})
 # Background jobs after which other apps, or other versions of them, are on the Deck.
 CHANGES_APPS = frozenset({"addon", "store", "stream", "uninstall", "better-xcloud"})
-CHECK_AGAIN_AFTER = 3600.0  # seconds: opening the Updates page checks again when the last check is older
+CHECK_AGAIN_AFTER = 3600.0  # seconds: opening My apps checks for updates again when the last check is older
+
+
+def read_deck(paths: core.Paths) -> tuple[dict[str, str], set[str]]:
+    """What is on the Deck (this asks Flatpak and looks into files, so it runs in the background): every app of ours with
+    its version, and the Flathub apps, plus "local:<id>" for a copy of one that came another way."""
+    found = streaming.installed_versions()
+    streaming.give_access_to_installed(set(found))
+    services = [*streaming.SERVICES, *(s.service for s in stores.STORES if not s.is_windows)]
+    return versions.on_deck(paths, flatpaks=found), streaming.detect(set(found), services)
 
 
 def update_better_xcloud_cli(force: bool = False, out=print, fetch=None) -> int:
@@ -2123,7 +2164,7 @@ def main(argv: list[str] | None = None) -> int:
         return updater.cli_update(__version__)
     if "--update-better-xcloud" in args:  # run by the Xbox launcher before it starts the browser
         return update_better_xcloud_cli(force="--force" in args)
-    if "--add-arcadia" in args:  # used by get.sh --with-arcadia: the same thing as Games → Arcadia
+    if "--add-arcadia" in args:  # used by get.sh --with-arcadia: the same thing as Get apps → Arcadia
         return add_arcadia_cli()
     if "--install-icon" in args:  # used by get.sh: put the app icon where the desktop finds it
         from PyQt6.QtGui import QGuiApplication

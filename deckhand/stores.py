@@ -6,7 +6,7 @@ Two ways in, both ending with the store's app in the Steam library:
   to Steam the way home streaming apps are (streaming.set_up): an App with kind "store".
 - The other stores only have a Windows app. Deckhand downloads the store's own installer from its
   official address and installs it like any setup file (core.Installer, under the store's name):
-  its own prefix, its own Steam shortcut, listed and uninstalled under Installed programs. The
+  its own prefix, its own Steam shortcut, listed and uninstalled under My apps. The
   store's games are then installed and played from inside it.
 """
 from __future__ import annotations

@@ -37,7 +37,7 @@ GE_PROTON_PAGE = "https://github.com/GloriousEggroll/proton-ge-custom/releases"
 TIMER = "deckhand-updates"
 EVERY_HOURS = 6
 
-# What the Updates page updates by itself, as it names them (in that order), and the order it runs them in: Deckhand
+# What the update page updates by itself, as it names them (in that order), and the order it runs them in: Deckhand
 # last, so it is restarted once, when the others are done. The Flathub apps come before it, in the order they're listed.
 # (Decky Loader isn't one of them: its installer asks for the admin password.)
 SELF_UPDATES = ("deckhand", "arcadia", "nexus", "solstice", "ge-proton")
@@ -47,7 +47,7 @@ RUN_ORDER = ("arcadia", "nexus", "solstice", "ge-proton", "deckhand")
 name_of = versions.name
 
 def by_itself(part: str) -> bool:
-    """Can the Updates page update this one without asking you for anything?"""
+    """Can the update page update this one without asking you for anything?"""
     t = versions.tracked(part)
     return part in SELF_UPDATES or bool(t is not None and t.app)
 
@@ -119,16 +119,9 @@ class Found:
         return f"{self.name} {self.latest}" if self.latest else self.name
 
     @property
-    def section(self) -> str:
-        """Which section of Deckhand lists it: "stores" (Games), "addons" (Tools), "stream", or "" for Deckhand."""
-        t = versions.tracked(self.id)
-        return t.section if t is not None else ""
-
-    @property
     def where(self) -> str:
-        """Where to find it in Deckhand: "Games → Arcadia", "Tools → Decky Loader"."""
-        t = versions.tracked(self.id)
-        return t.where if t is not None else "Deckhand"
+        """Where to find it in Deckhand: "My apps → Arcadia"."""
+        return f"My apps → {self.name}"
 
 
 # ── Checking ─────────────────────────────────────────────────────────────────

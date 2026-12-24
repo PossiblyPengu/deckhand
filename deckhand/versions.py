@@ -30,15 +30,13 @@ class Tracked:
     id: str  # "deckhand", an add-on's, store's or streaming service's id, or a browser's Flatpak id
     name: str
     color: str
-    section: str = ""  # where Deckhand lists it: "stores" (Games), "addons" (Tools), "stream", or "" for Deckhand
     app: str = ""  # its Flatpak id, when it comes from Flathub
     by_itself: bool = False  # keeps itself up to date (Windows stores, Better xCloud): the newest isn't looked up
 
     @property
     def where(self) -> str:
-        """Where to find it in Deckhand: "Games → Arcadia"."""
-        title = {**addons.SECTION_TITLES, "stream": "Stream"}.get(self.section)
-        return f"{title} → {self.name}" if title else "Deckhand"
+        """Where to find it in Deckhand: "My apps → Arcadia"."""
+        return f"My apps → {self.name}"
 
 
 BROWSER_COLOR = {streaming.CHROME: "#4285f4", streaming.EDGE: "#0c7bd1", streaming.CHROMIUM: "#4587f3"}
@@ -47,12 +45,12 @@ BROWSER_COLOR = {streaming.CHROME: "#4285f4", streaming.EDGE: "#0c7bd1", streami
 def catalog() -> dict[str, Tracked]:
     """Everything whose version Deckhand can tell, by id, in the order lists show it."""
     out = [Tracked("deckhand", "Deckhand", "#f7b2c4")]
-    out += [Tracked(a.id, a.name, a.color, a.section, a.app) for a in addons.ADDONS]
-    out += [Tracked(s.id, s.name, s.color, "stores", s.app, by_itself=s.is_windows) for s in stores.STORES]
-    out += [Tracked(s.id, s.name, s.color, "stream", s.app or s.native) for s in streaming.SERVICES
+    out += [Tracked(a.id, a.name, a.color, a.app) for a in addons.ADDONS]
+    out += [Tracked(s.id, s.name, s.color, s.app, by_itself=s.is_windows) for s in stores.STORES]
+    out += [Tracked(s.id, s.name, s.color, s.app or s.native) for s in streaming.SERVICES
             if s.app or s.native]
-    out += [Tracked(streaming.BETTER_XCLOUD, "Better xCloud", "#107c10", "stream", by_itself=True)]
-    out += [Tracked(b, streaming.APP_NAMES[b], BROWSER_COLOR[b], "stream", b) for b in streaming.BROWSERS]
+    out += [Tracked(streaming.BETTER_XCLOUD, "Better xCloud", "#107c10", by_itself=True)]
+    out += [Tracked(b, streaming.APP_NAMES[b], BROWSER_COLOR[b], b) for b in streaming.BROWSERS]
     return {t.id: t for t in out}
 
 

@@ -1,34 +1,22 @@
 """What every page shares: the Page base class, list helpers and icons."""
 from __future__ import annotations
 
+import functools
 import time
 from typing import Callable, TYPE_CHECKING
 
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
-from PyQt6.QtWidgets import (
-    QApplication,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QScrollArea,
-    QVBoxLayout,
-    QWidget,
-)
+from PyQt6.QtWidgets import QApplication, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from .. import artwork, core, theme, versions
-from ..widgets import HEADING_ROLE, PILL_ROLE, SUB_ROLE, TONE_ROLE, VERSION_ROLE, draw_glyph, label
+from ..tiles import Scroller
+from ..widgets import PILL_ROLE, TONE_ROLE, draw_glyph, label
 
 if TYPE_CHECKING:
     from ..app import MainWindow
 
-COLUMNS = 5  # tiles per row across the full width
-
-PAGE_MARGINS = (40, 30, 40, 22)  # every page lines up with the hub's wordmark
-
-MAX_FOUND = 2 * COLUMNS - 1  # two rows of tiles, the first being "Browse files"
+PAGE_MARGINS = (40, 6, 40, 18)  # every page lines up with the bar across the top
 
 
 def ago(ts: float) -> str:
@@ -74,66 +62,10 @@ def on_choose(lst: QListWidget, handler: Callable[[QListWidgetItem], None]) -> N
     lst.itemActivated.connect(activated)
 
 
-def add_heading(lst: QListWidget, text: str) -> None:
-    """A heading over the rows that follow (CardDelegate draws it): it can't be picked, and the D-pad passes over it."""
-    it = QListWidgetItem(text)
-    it.setData(HEADING_ROLE, True)
-    it.setFlags(Qt.ItemFlag.NoItemFlags)
-    lst.addItem(it)
-
-
-def first_row(lst: QListWidget) -> int:
-    """The first row that isn't a heading (-1 in an empty list)."""
-    return next((i for i in range(lst.count()) if not lst.item(i).data(HEADING_ROLE)), -1)
-
-
-def keep_row(lst: QListWidget, row: int) -> None:
-    """Select `row` again after the list was rebuilt (the nearest row that isn't a heading)."""
-    rows = [i for i in range(lst.count()) if not lst.item(i).data(HEADING_ROLE)]
-    if rows:
-        lst.setCurrentRow(min(rows, key=lambda i: (abs(i - row), -i)) if row >= 0 else rows[0])
-
-
 def set_pill(item: QListWidgetItem, text: str, tone: str = "todo") -> None:
     """The status pill on a card row (see CardDelegate): "done" is green."""
     item.setData(PILL_ROLE, text)
     item.setData(TONE_ROLE, tone)
-
-
-def version_cell(info: versions.Info) -> tuple[str, str, str] | None:
-    """What a row says of an app's versions (VERSION_ROLE): "0.1.7 → 0.1.10" over "Update ready"."""
-    if not info.line:
-        return None
-    return info.line, info.words, {versions.UPDATE: "new", versions.MISSING: "muted"}.get(info.state, "")
-
-
-def set_versions(item: QListWidgetItem, info: versions.Info, sub: str) -> None:
-    """An app's versions on its row, and `sub` under its name. The item's text says them too, for a screen reader."""
-    item.setData(SUB_ROLE, sub)
-    cell = version_cell(info)
-    if cell is not None:
-        item.setData(VERSION_ROLE, cell)
-        item.setText(f"{item.text()}  ·  {info.line} ({info.words.lower()})")
-
-
-def facts(info: versions.Info, *more: tuple[str, str, str]) -> list[tuple[str, str, str]]:
-    """The tiles of an app's dialog: the version on the Deck, the newest there is, and `more`."""
-    here = info.have or ("Yes" if info.state != versions.MISSING else "No")
-    newest = {versions.UPDATE: "A newer build" if info.rebuilt else info.newest,
-              versions.ITSELF: "Updates itself"}.get(info.state) or info.newest or info.words or "Not known"
-    tone = "new" if info.state == versions.UPDATE else "" if info.newest else "muted"
-    return [("On this Deck", here, ""), ("Newest", newest, tone), *more]
-
-
-def steam_fact(state: str) -> tuple[str, str, str]:
-    """The tile that says whether it's in Steam. `state`: core.steam_state."""
-    return "Steam library", {"in": "Added", "sent": "Sent to Steam"}.get(state, "Not added"), "" if state in (
-        "in", "sent") else "muted"
-
-
-def update_words(info: versions.Info) -> str:
-    """An update button's label: "Update to 0.1.10", or "Update" when it has no number of its own."""
-    return f"Update to {info.newest}" if info.newest and not info.rebuilt else "Update"
 
 
 def select_row(lst: QListWidget, key: str) -> None:
@@ -187,23 +119,22 @@ def badge_icon(name: str, color: str) -> QIcon:
     return QIcon(pm)
 
 
-def logo_icon(key: str, name: str, color: str) -> QIcon:
-    """A service's, store's or add-on's own logo; a badge with its initials if it has none."""
-    img = artwork.logo(key)
-    if img is None:
-        return badge_icon(name, color)
-    return QIcon(pixmap(img, 96, 96))
+@functools.lru_cache(maxsize=4)
+def _deckhand_picture(scheme: str) -> QImage:
+    return artwork.logo_image(256)
+
+
+def app_picture(app_id: str) -> QImage | None:
+    """The picture of an app Deckhand looks after, its own too (None: it's drawn with its initials)."""
+    return _deckhand_picture(theme.SCHEME) if app_id == "deckhand" else artwork.logo(app_id)
 
 
 def app_row_icon(app_id: str) -> QIcon:
-    """The picture of an app Deckhand looks after (versions.catalog), Deckhand's own too."""
-    t = versions.tracked(app_id)
-    return app_icon() if app_id == "deckhand" or t is None else logo_icon(app_id, t.name, t.color)
-
-
-def app_picture(app_id: str) -> QImage:
-    """The same, for the head of its dialog."""
-    return app_row_icon(app_id).pixmap(128, 128).toImage()
+    """The same, for a row of a list."""
+    img, t = app_picture(app_id), versions.tracked(app_id)
+    if img is None:
+        return badge_icon(t.name if t is not None else app_id, t.color if t is not None else theme.ACCENT)
+    return QIcon(pixmap(img, 96, 96))
 
 
 def pixmap(img: QImage, w: int, h: int) -> QPixmap:
@@ -211,38 +142,8 @@ def pixmap(img: QImage, w: int, h: int) -> QPixmap:
                                         Qt.TransformationMode.SmoothTransformation))
 
 
-def page_header(lay: QVBoxLayout, section: str, title: str, subtitle: str = "", *buttons: QWidget) -> QLabel | None:
-    """A section page's heading: the section's badge (the same colour and picture as its card on the home screen), the
-    title and one line about it, so each page reads as the card you chose; `buttons` go at the right. Returns the line,
-    to change it later."""
-    from ..widgets import Badge, label
-    from .hub import SECTIONS
-
-    keys = [k for k, *_ in SECTIONS]
-    row = QHBoxLayout()
-    row.setSpacing(20)
-    if section in keys or section == "updates":
-        i = keys.index(section) if section in keys else 0
-        glyph = SECTIONS[i][2] if section in keys else "download"
-        badge = Badge(size=60, glyph=glyph, color=theme.HUB_TINTS[i % len(theme.HUB_TINTS)])
-        badge.setObjectName(f"badge-{section}")
-        row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-    words = QVBoxLayout()
-    words.setSpacing(2)
-    words.addWidget(label(title, "h1"))
-    sub = None
-    if subtitle:
-        sub = label(subtitle, "dim")
-        words.addWidget(sub)
-    row.addLayout(words, 1)
-    for b in buttons:
-        row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
-    lay.addLayout(row)
-    return sub
-
-
 class Page(QWidget):
-    title = ""
+    title = ""  # what the way back to it says ("‹ My apps")
 
     def __init__(self, win: "MainWindow"):
         super().__init__()
@@ -251,18 +152,23 @@ class Page(QWidget):
     def enter(self) -> None:
         """Called every time the page is shown."""
 
+    def refresh(self) -> None:
+        """Something about the apps changed while the page is open (MainWindow.changed)."""
+
     def hints(self) -> list[tuple[str, str, Callable]]:
         return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Back", self.back),
                                  ("☰", "Menu", self.win.open_menu)])
 
     def with_paging(self, hints: list[tuple[str, str, Callable]]) -> list[tuple[str, str, Callable]]:
-        """`hints`, plus "L1/R1 Page" (before the last one, ☰ Menu) when this page has a list long enough to need it."""
-        if not any(lst.isVisible() and lst.count() > 6 for lst in self.findChildren(QListWidget)):
+        """`hints`, plus "L2 R2 Page" (before the last one, ☰ Menu) when there is more than a screenful."""
+        area = self.findChild(Scroller)
+        if not (area is not None and area.verticalScrollBar().maximum() > area.viewport().height() // 3
+                or any(lst.isVisible() and lst.count() > 6 for lst in self.findChildren(QListWidget))):
             return hints
-        return [*hints[:-1], ("LR", "Page", lambda: self.win.page_list(1)), hints[-1]]
+        return [*hints[:-1], ("L2 R2", "Page", lambda: self.win.page_down(1)), hints[-1]]
 
     def back(self) -> None:
-        self.win.go_hub()
+        self.win.go_home()
 
     def x(self) -> None:
         pass
@@ -270,28 +176,11 @@ class Page(QWidget):
     def y(self) -> None:
         pass
 
-    def scroll_area(self) -> QScrollArea | None:
-        return self.findChild(QScrollArea)
-
-    def show_progress(self, pct: int) -> None:
-        """For pages with a `bar`: a percentage, -1 for busy, or None to hide it."""
-        bar = getattr(self, "bar", None)
-        if bar is None:
-            return
-        if pct is None:
-            bar.hide()
-            return
-        bar.setRange(0, 0 if pct < 0 else 100)
-        if pct >= 0:
-            bar.setValue(pct)
-        bar.show()
-
 
 class Searchable(Page):
     """A page whose list can be searched by name: X opens a field above the list (in Game Mode Steam's own
     keyboard comes up, as it does for any text box), typing shows only what matches, and B closes it and clears
-    it. A heading stays while one of the entries under it matches. A search that finds nothing says so, where the
-    list was, and how many entries are hidden."""
+    it. A search that finds nothing says so, where the list was, and how many entries are hidden."""
 
     def add_search(self, lay: QVBoxLayout) -> None:
         """Call right after the list is in `lay`: puts the field above it and the "no match" line after it."""
@@ -316,14 +205,8 @@ class Searchable(Page):
         text = self.search.text().strip() if self._search_open else ""
         total = matches = 0
         first = -1
-        heading, heading_on = None, False
-        for i in range(self.list.count() + 1):  # (one past the end settles the last heading)
-            it = self.list.item(i) if i < self.list.count() else None
-            if it is None or it.data(HEADING_ROLE):
-                if heading is not None:
-                    heading.setHidden(not heading_on)
-                heading, heading_on = it, False
-                continue
+        for i in range(self.list.count()):
+            it = self.list.item(i)
             total += 1
             match = not text or text.casefold() in it.text().split("\n", 1)[0].casefold()
             it.setHidden(not match)
@@ -331,7 +214,6 @@ class Searchable(Page):
             it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable if match
                         else Qt.ItemFlag.ItemIsEnabled)
             if match:
-                heading_on = True
                 first = i if first < 0 else first
                 matches += 1
         self.list.setVisible(matches > 0)
@@ -366,7 +248,7 @@ class Searchable(Page):
         if self._search_open:
             self._close_search()
             return
-        self.win.go_hub()
+        self.win.go_home()
 
     def hints(self):
         if self._search_open:
@@ -376,7 +258,7 @@ class Searchable(Page):
                                  ("X", "Search", self.x), ("☰", "Menu", self.win.open_menu)])
 
 
-def close_steam_first(then: str = "☰ Menu → Installed programs → Add to Steam") -> str:
+def close_steam_first(then: str = "My apps → Add to Steam") -> str:
     return ("To add it with Steam closed: in Desktop Mode, exit Steam (Steam menu → Exit), open Deckhand "
             f"from the app menu and use {then}.")
 
@@ -386,10 +268,6 @@ REMOVE_IN_STEAM = "In Steam, open it and choose ⚙ → Manage → Remove non-St
 LEFT_IN_STEAM = ("Its shortcut stays in your Steam library until Steam is next closed (Steam undoes changes made while "
                  "it's open); Deckhand removes it then, by itself. Opened meanwhile, it says the program was "
                  "uninstalled.\n\nTo remove it now: " + REMOVE_IN_STEAM[0].lower() + REMOVE_IN_STEAM[1:])
-
-STEAM_STATE = {"in": "In Steam", "sent": "Sent to Steam", "out": "Not in Steam"}
-
-KIND_LABEL = {"stream": "Streaming service", "store": "Game store", "addon": "Add-on"}
 
 
 def count_names(names: list[str], limit: int = 8) -> str:

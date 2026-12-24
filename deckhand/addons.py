@@ -52,24 +52,12 @@ class Addon:
     steam: bool = False  # (a Flathub app) also added to Steam, to use it in Game Mode
 
     @property
-    def section(self) -> str:
-        """Where it's listed: "stores" (the Games section: a way to get games) or "addons" (Tools)."""
-        return "stores" if self.id in GAME_ADDONS else "addons"
-
-    @property
-    def where(self) -> str:
-        """How to find it in Deckhand, as said in messages: "Games → Arcadia", "Tools → Decky Loader"."""
-        return f"{SECTION_TITLES[self.section]} → {self.name}"
-
-    @property
     def service(self) -> streaming.Service:
         """A Flathub add-on, as the streaming code sets it up."""
         return streaming.Service(self.id, self.name, self.blurb, app=self.app, color=self.color)
 
 
-# The two sections that list add-ons, and how each groups them under headings (ids of add-ons and stores, in order).
-SECTION_TITLES = {"stores": "Games", "addons": "Tools"}
-GAME_ADDONS = ("arcadia", "nexus", "solstice", "lutris")  # ways to get games: listed under Games, with the stores
+ADDONS = ("arcadia", "nexus", "solstice", "lutris")  # ways to get games: listed under Games, with the stores
 GAMES_LAYOUT = (
     ("Retro games", ("addon:arcadia",)),
     ("Game launchers", ("store:heroic", "addon:lutris", "store:itch", "store:prism")),
@@ -96,7 +84,7 @@ ADDONS = (
           "#5c6bc0", app="net.davidotek.pupgui2"),
     Addon("protontricks", "Protontricks", "Winetricks for your Steam games' Windows setups", "Flathub", "#8e2a2a",
           app="com.github.Matoking.protontricks"),
-    Addon("ludusavi", "Ludusavi", "Back up and restore the saves of all your games (Arcadia syncs emulator saves to the cloud)", "Flathub", "#2e7d32",
+    Addon("ludusavi", "Ludusavi", "Back up and restore the saves of all your games", "Flathub", "#2e7d32",
           app="com.github.mtkennerly.ludusavi"),
     Addon("flatseal", "Flatseal", "Change what Flatpak apps may access (folders, SD card…)", "Flathub", "#4a86cf",
           app="com.github.tchx84.Flatseal"),

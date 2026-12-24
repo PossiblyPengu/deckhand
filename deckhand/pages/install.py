@@ -7,7 +7,8 @@ from pathlib import Path
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QHBoxLayout, QPlainTextEdit, QProgressBar, QVBoxLayout
 
-from .. import core, theme
+from .. import core
+from ..tiles import new_color
 from ..widgets import ElideLabel, Steps, button, label
 from .common import PAGE_MARGINS, Page
 
@@ -44,11 +45,11 @@ class InstallPage(Page):
         lay.addWidget(self.elapsed)
         self.idle = label("", "status")  # the installer seems to be waiting for the user
         self.idle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.idle.setStyleSheet(f"color: {theme.ACCENT}; font-size: 17px;")
+        self.restyle()
         self.idle.hide()
         lay.addWidget(self.idle)
         keep_open = label("Keep Deckhand open until this is done. If it does get closed, finish the "
-                          "install later from Installed programs.", "muted")
+                          "install later from My apps.", "muted")
         keep_open.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(keep_open)
         self.log = QPlainTextEdit()
@@ -73,6 +74,9 @@ class InstallPage(Page):
         self.meter: core.WriteMeter | None = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
+
+    def restyle(self) -> None:
+        self.idle.setStyleSheet(f"color: {new_color().name()}; font-size: 17px;")
 
     IDLE_HINT_AFTER = 45  # seconds without anything written while the installer runs
 

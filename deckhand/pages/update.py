@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
+from PyQt6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout
 
 from .. import core, updates, versions
 from ..widgets import SUB_ROLE, VERSION_ROLE, button, label
-from .common import PAGE_MARGINS, Page, app_row_icon, page_header, select_row, set_pill
+from .common import PAGE_MARGINS, Page, app_row_icon, select_row, set_pill
 
 
 class UpdatePage(Page):
@@ -20,8 +20,9 @@ class UpdatePage(Page):
         self.cancel_btn = button("Cancel", "danger", self.back)
         self.later_btn = button("Later", "", self.back)
         self.restart_btn = button("Restart Deckhand", "primary", self._finish)
-        self.what, self.notes = page_header(lay, "updates", "Updating", "…"), label("", "dim")
-        self.heading = self.findChild(QLabel, "h1")
+        self.heading, self.what, self.notes = label("Updating", "h1"), label("", "dim"), label("", "dim")
+        lay.addWidget(self.heading)
+        lay.addWidget(self.what)
         self.notes.setMaximumHeight(110)
         lay.addWidget(self.notes)
         self.list = QListWidget()
@@ -141,7 +142,7 @@ class UpdatePage(Page):
         if self.deckhand_updated:
             self.win.restart_after_update()
         else:
-            self.win.go(self.win.updates)
+            self.win.leave_updating()
 
     def enter(self) -> None:
         select_row(self.list, self.current)
@@ -153,6 +154,6 @@ class UpdatePage(Page):
 
     def back(self) -> None:
         if self.finished:
-            self.win.go(self.win.updates)
+            self.win.leave_updating()
         else:
             self.win.cancel_update()

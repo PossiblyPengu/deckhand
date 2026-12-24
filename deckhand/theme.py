@@ -23,7 +23,6 @@ SCHEMES = {
     ),
 }
 SCHEME = "dusk"
-HUB_TINTS = ("#f7b2c4", "#b9c7f2", "#a8d5a2", "#f2d398", "#c9b2f0", "#9fd8d4")  # one pastel per section card
 
 
 def stylesheet() -> str:
@@ -40,6 +39,9 @@ QLabel#status {{ font-size: 22px; font-weight: 700; }}
 QLabel#ok {{ font-family: "{TITLE_FONT}"; font-size: 30px; font-weight: 600; color: {GREEN_HI if SCHEME == "dusk" else ON_GREEN}; }}
 QLabel#chip {{ background: {SURFACE}; color: {TEXT_DIM}; border-radius: 14px; padding: 4px 14px; font-size: 15px;
   font-weight: 800; }}
+QLabel#body {{ font-size: 18px; }}
+QLabel#name {{ font-family: "{TITLE_FONT}"; font-size: 50px; font-weight: 600; }}
+QLabel#group {{ font-size: 18px; font-weight: 800; color: {TEXT_DIM}; }}
 QLabel#wordmark {{ font-family: "{TITLE_FONT}"; font-size: 30px; font-weight: 600; }}
 
 QPushButton {{
@@ -55,12 +57,16 @@ QPushButton#small {{ font-size: 17px; padding: 4px 20px; min-height: 30px; borde
 QPushButton#play {{ background: {GREEN}; border-color: {GREEN}; color: {ON_GREEN}; font-size: 22px; font-weight: 800; }}
 QPushButton#play:hover {{ background: {GREEN_HI}; border-color: {GREEN_HI}; }}
 QPushButton#danger {{ color: {DANGER}; }}
+QPushButton#main {{ background: {SURFACE_HI}; border-color: {SURFACE_HI}; color: {TEXT}; border-radius: 22px;
+  min-height: 50px; font-size: 22px; font-weight: 800; }}
+QPushButton#space {{ background: transparent; border: none; color: {TEXT_DIM}; font-size: 17px; font-weight: 700;
+  padding: 0; min-height: 40px; }}
 QPushButton#key {{ padding: 2px 0; min-height: 40px; min-width: 0; border-radius: 14px; font-size: 22px; font-weight: 700; }}
 QPushButton#key:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
 QPushButton#flat {{ background: transparent; border-color: transparent; color: {TEXT_DIM}; }}
 /* Where the controller is: the one solid accent button on screen, with a ring. The suggested button (#primary) is a
    soft tint with an accent outline until the controller is on it, so the two are never mistaken for each other. */
-QPushButton:focus, QPushButton#primary:focus, QPushButton#flat:focus, QPushButton#small:focus, QPushButton#key:focus,
+QPushButton:focus, QPushButton#main:focus, QPushButton#primary:focus, QPushButton#flat:focus, QPushButton#small:focus, QPushButton#key:focus,
 QPushButton#key:checked:focus {{ background: {ACCENT}; border-color: {TEXT}; color: {ON_ACCENT}; }}
 QPushButton#danger:focus {{ background: {DANGER}; border-color: {TEXT}; color: {ON_ACCENT if SCHEME == "dusk" else "#ffffff"}; }}
 QPushButton#play:focus {{ background: {GREEN_HI}; border-color: {TEXT}; color: {ON_GREEN}; }}
