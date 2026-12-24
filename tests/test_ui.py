@@ -33,6 +33,7 @@ class TestWindow(Env):
         from deckhand import theme
         cls.qapp = QApplication.instance() or QApplication([])
         cls.qapp.setStyle("Fusion")
+        theme.load_fonts()  # (as the app does: what fits is measured in its own font, not in the machine's)
         cls.qapp.setStyleSheet(theme.STYLE)
 
     def setUp(self):
@@ -1817,9 +1818,8 @@ class TestWindow(Env):
         self.win.done.restore_btn.click()
         app = core.Library(self.paths).load()[0]
         restored = Path(app.prefix) / "pfx/drive_c/users/steamuser/Saved Games/Cool/slot1.sav"
-        self.wait_for(lambda: restored.is_file())
+        self.wait_for(lambda: not self.win.done.restore_btn.isVisible())  # (the file is there before its text)
         self.assertEqual(restored.read_text(), "level 9")
-        self.wait_for(lambda: not self.win.done.restore_btn.isVisible())
 
     def test_back_up_all_saves_from_the_menu(self):
         from deckhand import saves
@@ -3647,8 +3647,9 @@ class TestWindow(Env):
             self.assertLessEqual(self.win.width(), 1280, type(page).__name__)
 
     def test_about_fifteen_tiles_fit_a_screen_and_their_words_fit_them(self):
-        from PyQt6.QtGui import QFontMetrics
+        from PyQt6.QtGui import QFontInfo, QFontMetrics
         from deckhand.tiles import font
+        self.assertEqual(QFontInfo(font(15)).family(), "Nunito")
         win = self.win
         for size, across in (((1280, 800), 5), ((948, 593), 4)):  # (a Deck; a desktop scaled 1.35x)
             win.resize(*size)
