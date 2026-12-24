@@ -280,13 +280,13 @@ def logo_image(size: int = 256, background: bool = True) -> QImage:
 #
 # The three suite apps get a full art set in their own look, painted from the same shapes as their marks: Deckhand's
 # graphite tile with the warm-white "d.", coral full stop and Fraunces wordmark; Arcadia's lilac, deep ink "a." and
-# pink full stop; Solstice's night-blue sky with its gold sun half, silver crescent moon and Fraunces wordmark. Every
-# other shortcut keeps the generated art from render().
+# pink full stop; Solstice's night sky with its ring of sun and moon and Fraunces wordmark. Every other shortcut keeps
+# the generated art from render().
 
 APP_ART_BG = {"deckhand": ("#23252b", "#0d0e11"), "arcadia": ("#d9cdf7", "#c0aeee"),
-              "solstice": ("#152552", "#070f2b")}
+              "solstice": ("#1f2536", "#0b0d14")}
 ARCADIA_INK, ARCADIA_DOT = "#2b2238", "#f08fae"
-SOLSTICE_SUN, SOLSTICE_MOON, SOLSTICE_INK = "#f2b33d", "#cfd9ea", "#f3f6fc"
+SOLSTICE_SUN, SOLSTICE_MOON, SOLSTICE_INK = "#f6b73c", "#c9d6ff", "#f3f6fc"
 APP_ART_IDS = {"deckhand": "deckhand", "addon-arcadia": "arcadia", "addon-solstice": "solstice"}
 
 
@@ -297,32 +297,39 @@ def app_art_key(app_id: str) -> str:
 
 
 def draw_solstice_mark(p: QPainter, r: QRectF) -> None:
-    """Solstice's mark: a disc split into a gold sun (the left half, with short rays) and a silver crescent moon
-    (the right)."""
+    """Solstice's mark (assets/solstice.svg in its project, on a 512 grid): a gold sun and a pale moon lined up as one
+    ring, with a thin white edge and five short rays."""
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     s = min(r.width(), r.height())
+    u = s / 512
     x0, y0 = r.x() + (r.width() - s) / 2, r.y() + (r.height() - s) / 2
-    u = s / 100
-    cx, cy, radius = x0 + 54 * u, y0 + 50 * u, 24 * u
-    disc = QPainterPath()
-    disc.addEllipse(QPointF(cx, cy), radius, radius)
-    left = QPainterPath()
-    left.addRect(QRectF(cx - radius - u, cy - radius - u, radius + u, 2 * radius + 2 * u))
-    p.fillPath(disc.intersected(left), QColor(SOLSTICE_SUN))
-    pen = QPen(QColor(SOLSTICE_SUN), 7 * u)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    p.setPen(pen)
-    for angle in (125, 152, 180, 208, 235):
-        rad = math.radians(angle)
-        x1, y1 = cx + math.cos(rad) * (radius + 8 * u), cy - math.sin(rad) * (radius + 8 * u)
-        x2, y2 = cx + math.cos(rad) * (radius + 18 * u), cy - math.sin(rad) * (radius + 18 * u)
-        p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-    right = QPainterPath()
-    right.addRect(QRectF(cx, cy - radius - u, radius + u, 2 * radius + 2 * u))
-    cut = QPainterPath()
-    cut.addEllipse(QPointF(cx - 0.55 * radius, cy), radius, radius)
-    p.fillPath(disc.intersected(right).subtracted(cut), QColor(SOLSTICE_MOON))
+
+    def at(x: float, y: float) -> QPointF:
+        return QPointF(x0 + x * u, y0 + y * u)
+
+    def circle(x: float, radius: float) -> QPainterPath:
+        path = QPainterPath()
+        path.addEllipse(at(x, 256), radius * u, radius * u)
+        return path
+
+    ring = circle(256, 168)
+    moon = circle(344, 168)
+    hole = circle(250, 128)
+    p.fillPath(circle(168, 168).intersected(ring).subtracted(moon).subtracted(circle(344, 150)).subtracted(hole),
+               QColor(SOLSTICE_SUN))
+    p.fillPath(moon.intersected(ring).subtracted(hole), QColor(SOLSTICE_MOON))
+    edge = QColor("#ffffff")
+    edge.setAlphaF(0.85)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(edge, 10 * u))
+    p.drawPath(ring)
+    rays = QPen(QColor(SOLSTICE_SUN), 14 * u)
+    rays.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(rays)
+    for x1, y1, x2, y2 in ((256, 46, 256, 76), (132, 84, 153, 105), (380, 84, 359, 105), (58, 256, 88, 256),
+                           (424, 256, 454, 256)):
+        p.drawLine(at(x1, y1), at(x2, y2))
     p.restore()
 
 
@@ -447,7 +454,7 @@ def _solstice_art(p: QPainter, kind: str, w: int, h: int) -> None:
     if kind == "p":
         _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, SOLSTICE_SUN, 65)
         _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, SOLSTICE_MOON, 45)
-        draw_solstice_mark(p, QRectF(w * 0.23, h * 0.23, w * 0.54, w * 0.54))
+        draw_solstice_mark(p, QRectF(w * 0.2, h * 0.17, w * 0.6, w * 0.6))
         _wordmark(p, QRectF(40, h * 0.64, w - 80, h * 0.16), "Solstice", 96, SOLSTICE_INK)
     elif kind == "":
         _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, SOLSTICE_SUN, 65)

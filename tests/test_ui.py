@@ -2542,6 +2542,54 @@ class TestWindow(Env):
             win.close()
             win.deleteLater()
 
+    def test_a_logo_that_changed_replaces_the_one_an_older_deckhand_gave_the_app(self):
+        """Solstice got a new icon: a Deck that has it already shows it too, in the app menu and in Steam."""
+        from deckhand import addons, app as app_mod, artwork
+        apps = self.home / "Applications"
+        apps.mkdir(exist_ok=True)
+        (apps / addons.SOLSTICE_APPIMAGE).write_bytes(b"\x7fELF")
+        app = addons.set_up_solstice(self.paths, [self.steam])
+        self.win._write_art(core.Library(self.paths).load()[0], None)
+        grid = self.steam / "userdata/12345/config/grid"
+        cover, hero = grid / f"{app.steam_appid}p.png", grid / f"{app.steam_appid}_hero.png"
+        now = cover.read_bytes()
+        icon = Path(app.icon)
+        # As an older Deckhand left it: its old picture, and a cover it drew. The banner is one of your own.
+        icon.write_bytes(b"the old one")
+        cover.write_bytes(b"drawn from the old one")
+        hero.write_bytes(b"yours")
+        self.paths.remember(app_art_files={str(cover): artwork.file_digest(str(cover))})
+        win = app_mod.MainWindow(self.paths, use_nav=False, check_updates=False)
+        try:
+            self.assertEqual(icon.read_bytes(), core.logo_file("solstice").read_bytes())
+            self.assertEqual(artwork.load_icon(str(cover)), artwork.QImage.fromData(now))
+            self.assertEqual(hero.read_bytes(), b"yours")
+            # An icon that isn't Deckhand's copy is left alone.
+            mine = self.home / "mine.png"
+            mine.write_bytes(b"mine")
+            app.icon = str(mine)
+            self.assertFalse(core.logo_is_old(app, self.paths, "solstice"))
+        finally:
+            win.close()
+            win.deleteLater()
+
+    def test_solstices_steam_art_shows_the_icon_it_has(self):
+        """The mark drawn into its Steam art is the one in its icon: gold on the left, pale blue on the right, and
+        nothing in the middle."""
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QColor, QImage, QPainter
+        from deckhand import artwork
+        icon = artwork.logo("solstice").scaled(512, 512)
+        drawn = QImage(512, 512, QImage.Format.Format_ARGB32)
+        drawn.fill(QColor("#12151d"))
+        p = QPainter(drawn)
+        artwork.draw_solstice_mark(p, QRectF(0, 0, 512, 512))
+        p.end()
+        for x, y in ((108, 256), (404, 256), (256, 256), (256, 60), (180, 372), (332, 372), (256, 480)):
+            a, b = icon.pixelColor(x, y), drawn.pixelColor(x, y)
+            self.assertLess(max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue())), 12,
+                            f"at {x}, {y}: {a.name()} in the icon, {b.name()} in the art")
+
     def test_menu_entries_get_their_real_description_at_startup(self):
         from deckhand import app as app_mod, streaming
         svc = streaming.service("amazon-luna")  # a browser service: Deckhand's own entry stays

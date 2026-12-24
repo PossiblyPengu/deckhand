@@ -1077,12 +1077,14 @@ class MainWindow(QMainWindow):
                 core.write_desktop_entry(app)
 
     def add_logos(self) -> None:
-        """Streaming services and store apps added before Deckhand had their logos: use the logo for
-        their Steam artwork and app menu entry. (The shortcut's own small icon stays until it's added
-        to Steam again: Steam's list can't be changed behind a running Steam.)"""
+        """Streaming services and store apps added before Deckhand had their logos, or whose logo has changed since: use
+        the logo for their Steam artwork and app menu entry. (A shortcut added without one keeps its small icon until
+        it's added to Steam again: Steam's list can't be changed behind a running Steam.)"""
         for app in self.library.load():
-            if app.kind in ("stream", "store", "addon") and not app.icon and core.use_logo(
-                    app, self.paths, app.id.split("-", 1)[1]):
+            if app.kind not in ("stream", "store", "addon"):
+                continue
+            key = app.id.split("-", 1)[1]
+            if (not app.icon or core.logo_is_old(app, self.paths, key)) and core.use_logo(app, self.paths, key):
                 core.write_desktop_entry(app)
                 self._write_art(app, artwork.load_icon(app.icon))
 

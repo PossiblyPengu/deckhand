@@ -146,6 +146,18 @@ def logo_file(key: str) -> Path | None:
     return p if p.is_file() else None
 
 
+def logo_is_old(app: "App", paths: Paths, key: str) -> bool:
+    """Does the app still have the picture an older Deckhand gave it? (Its copy of the logo, and the logo has changed.)
+    Only a copy Deckhand made counts: an icon from anywhere else is left alone."""
+    logo, copy = logo_file(key), paths.icons / f"{app.id}.png"
+    if logo is None or app.icon != str(copy):
+        return False
+    try:
+        return copy.read_bytes() != logo.read_bytes()
+    except OSError:
+        return True  # (it's gone)
+
+
 def use_logo(app: "App", paths: Paths, key: str) -> bool:
     """Make the logo `key` the app's icon (a copy: the bundled one is gone once a single-file build
     exits). True if it has one now."""
