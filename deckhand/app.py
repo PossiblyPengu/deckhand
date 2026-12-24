@@ -1910,14 +1910,16 @@ class MainWindow(QMainWindow):
                 self.paths.remember(self_steam_requested_at=started)
             if how in ("live", "file", "requested"):
                 self._write_app_art(appid, "deckhand")
-            msg = {"live": "Done — Deckhand is in your Steam library.",
-                   "file": "Done — Deckhand will be in your Steam library when Steam starts.",
-                   "requested": "Sent to Steam — look in your library under Non-Steam.",
-                   "unavailable": "Steam didn't respond, so nothing was added.\n\n"
-                                  + close_steam_first("☰ Menu → Add Deckhand to Steam"),
-                   }.get(how, "No Steam account found on this device.")
             self.changed()
-            Sheet.ask(self, "Add to Steam", msg, ("Close",))
+            done = {"live": "Deckhand is in your Steam library",
+                    "file": "Deckhand will be in your Steam library when Steam starts",
+                    "requested": "Deckhand was sent to Steam: look in your library under Non-Steam"}.get(how)
+            if done is not None:
+                self.flash(done, ms=6000)
+                return
+            Sheet.ask(self, "Add to Steam", "Steam didn't respond, so nothing was added.\n\n"
+                      + close_steam_first("☰ Menu → Add Deckhand to Steam") if how == "unavailable" else
+                      "No Steam account found on this device.", ("Close",))
 
         icon = artwork.install_app_icon() or ""
         self.run_worker(lambda _s: core.add_shortcut("Deckhand", str(exe), str(exe.parent), str(icon)), finished,

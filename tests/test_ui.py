@@ -3725,6 +3725,67 @@ class TestWindow(Env):
                          ("Couldn't reach Steam", "Close Steam and try again", "warning"))
         self.assertEqual(toast.text(), "Couldn't reach Steam — Close Steam and try again")
 
+    def test_deckhand_has_a_page_of_its_own(self):
+        from deckhand import start, updater
+        exe = self.home / ".local/bin/deckhand"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        for module, name in ((start, "self_exe"), (updater, "self_path")):
+            self.addCleanup(setattr, module, name, getattr(module, name))
+            setattr(module, name, lambda: exe)
+        self._updates()
+        page = self.open_app("deckhand", "mine")
+        self.assertEqual((page.name.text(), self.facts()["On this Deck"]), ("Deckhand", core_version()))
+        self.assertEqual(self.offers(), ["Check for updates", "Add to Steam", "Uninstall Deckhand"])
+        self.assertEqual(page.focused(), "Check for updates")
+        self.press("Add to Steam")
+        self.wait_for(lambda: "Add to Steam" not in self.offers() and not self.win.workers)
+        self.win.update_info = updater.Update("99.0.0", "https://example.invalid/deckhand", "", notes="Shiny new things.")
+        self.win.changed()
+        self.assertEqual(self.offers()[0], "Update to 99.0.0")
+        self.assertEqual(page.text.text(), "Shiny new things.")
+        started = []
+        self.win.start_updates = started.append
+        self.press("Update to 99.0.0")
+        self.assertEqual(started, [["deckhand"]])
+        self.answers = [1]  # Keep
+        self.press("Uninstall Deckhand")
+        self.assertEqual(self.asked[-1], "Uninstall Deckhand?")
+        self.assertTrue(exe.exists())
+
+    def test_a_store_offers_its_update_first_and_then_what_else_there_is(self):
+        self._fake_flatpak(["com.heroicgameslauncher.hgl"])
+        self.read_deck()
+        self._updates(heroic=("2.18.0", "2.18.1"))
+        opened = []
+        from deckhand import streaming
+        self.addCleanup(setattr, streaming, "open_app", streaming.open_app)
+        streaming.open_app = opened.append
+        page = self.open_app("heroic", "mine")
+        self.assertEqual(self.offers(), ["Update to 2.18.1", "Add to Steam", "Open", "Uninstall"])
+        self.press("Open")
+        self.assertEqual(opened, ["com.heroicgameslauncher.hgl"])
+        self.assertEqual(self.win.toast.text(), "Heroic Games Launcher is opening…")
+
+        def broken(_app):
+            raise core.InstallError("Flatpak isn't there.")
+        streaming.open_app = broken
+        self.press("Open")
+        self.assertEqual(self.asked[-1], "Heroic Games Launcher")
+        self.assertIs(self.win.stack.currentWidget(), page)
+
+    def test_a_store_you_added_to_steam_yourself_is_left_alone(self):
+        vdf = self.steam / "userdata/12345/config/shortcuts.vdf"
+        vdf.write_bytes(core.vdf_dumps({"shortcuts": {"0": {
+            "appid": 7, "AppName": "Battle.net", "Exe": '"/home/deck/Games/Battle.net/Battle.net Launcher.exe"'}}}))
+        self.win.changed()
+        self.win.open_tab("get")
+        self.assertEqual(self.tile("battlenet").data.mark, "In Steam")
+        page = self.open_app("battlenet")
+        self.assertIn("added outside Deckhand", page.text.text())
+        self.assertEqual(self.offers(), ["Add Deckhand's too"])
+        self.assertIs(QApplication.focusWidget(), self.win.top.back_btn)
+
     def test_a_notification_never_covers_a_pages_buttons(self):
         toast = self.win.toast
         self.win.go_home()
