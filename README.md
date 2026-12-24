@@ -14,9 +14,10 @@ Built for the Deck: it opens on six big cards (**Start · Install · Games · St
 
 ## Start: a checklist for a new Deck
 
-Deckhand opens on **Start**, a checklist like Arcadia's Setup screen, with a ring showing how much is done:
-Proton for Windows games, Deckhand in your Steam library, a game store, game streaming, Decky Loader, retro games with
-Arcadia, and your first Windows program. Each step shows **Done** once it's on the Deck (however it got there) and
+**Start** is a checklist like Arcadia's Setup screen. Its ring counts the two things every Deck needs: Deckhand in your
+Steam library, and Proton for Windows games. With those, your Deck is ready and Start says **All set up**. Below them is
+what you can pick from, none of it needed: a game store, a Windows program, retro games with Arcadia, game streaming
+(Solstice counts too) and Decky Loader. Each shows **Done** once it's on the Deck (however it got there) and
 takes you to where it's set up. Games, Stream, Tools and Installed show each entry's status the same way, as a
 pill on its card.
 

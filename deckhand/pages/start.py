@@ -1,4 +1,4 @@
-"""Everything a new Deck needs, as a checklist like Arcadia's Setup: what's done, and the way to the rest."""
+"""What every Deck needs, as a checklist like Arcadia's Setup, and below it what you can pick from."""
 from __future__ import annotations
 
 from PyQt6.QtCore import QSize, Qt
@@ -6,11 +6,13 @@ from PyQt6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QVBoxLayo
 
 from .. import start, theme
 from ..widgets import Ring, label
-from .common import page_header, PAGE_MARGINS, Page, glyph_icon, on_choose, set_pill
+from .common import (page_header, PAGE_MARGINS, Page, add_heading, first_row, glyph_icon, on_choose, select_row,
+                     set_pill)
 
 
 class StartPage(Page):
-    """Everything a new Deck needs, as a checklist like Arcadia's Setup: what's done, and the way to the rest."""
+    """What every Deck needs, as a checklist like Arcadia's Setup (the ring counts it), and below it what you can pick
+    from: that part never makes the Deck unfinished."""
 
     title = "Start"
 
@@ -20,7 +22,7 @@ class StartPage(Page):
         lay.setContentsMargins(*PAGE_MARGINS)
         lay.setSpacing(12)
         page_header(lay, "start", "Get started",
-                    "What a new Steam Deck needs, top to bottom. Pick a step to do it.")
+                    "Two things every Deck needs, then whatever you like. Pick one to set it up.")
         lay.addSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(28)
@@ -44,22 +46,30 @@ class StartPage(Page):
     def refresh(self) -> None:
         first = not self.steps
         self.steps = start.steps(self.win.paths, exe=start.self_exe())
-        row = max(0, self.list.currentRow())
+        picked = self.list.currentItem()
+        picked = picked.data(Qt.ItemDataRole.UserRole) if picked is not None else None
         self.list.clear()
+        group = None
         for st in self.steps:
+            if st.optional != group:
+                group = st.optional
+                add_heading(self.list, "Pick what you like" if group else "Every Deck needs")
             icon = glyph_icon("check", theme.GREEN) if st.done else glyph_icon(st.glyph, theme.ACCENT)
             it = QListWidgetItem(icon, f"{st.title}\n{st.detail}")
             it.setData(Qt.ItemDataRole.UserRole, st.id)
-            set_pill(it, "Done" if st.done else "Optional" if st.optional else "To do", "done" if st.done else "todo")
+            if st.done or not st.optional:
+                set_pill(it, "Done" if st.done else "To do", "done" if st.done else "busy")
             self.list.addItem(it)
         counted = [st for st in self.steps if not st.optional]
         left = start.to_go(self.steps)
         self.ring.set_progress(len(counted) - left, len(counted))
-        self.summary.setText("Your Deck is set up. Play everything from your Steam library." if not left else
-                             f"{left} step{'s' * (left != 1)} to go. Top to bottom works best.")
-        if first:
-            row = next((i for i, st in enumerate(self.steps) if not st.done and not st.optional), 0)
-        self.list.setCurrentRow(min(row, self.list.count() - 1))
+        self.summary.setText("Your Deck is ready. Everything else is up to you." if not left else
+                             f"{left} step{'s' * (left != 1)} to go")
+        if first:  # (what is left to do, or else the first thing you could pick)
+            picked = next((st.id for st in self.steps if not st.done), None)
+        self.list.setCurrentRow(first_row(self.list))
+        if picked:
+            select_row(self.list, picked)
 
     def _activate(self, item: QListWidgetItem) -> None:
         win = self.win

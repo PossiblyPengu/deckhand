@@ -154,11 +154,11 @@ class TestWindow(Env):
         self.win.switch_section("start")
         self.assertIs(self.win.stack.currentWidget(), self.win.start)
         ids = [self.win.start.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.win.start.list.count())]
-        # In the order a new Deck needs them: Game Mode, Proton, then games, then the extras.
-        self.assertEqual(ids, ["steam", "proton", "stores", "program", "arcadia", "stream", "decky"])
-        before = {st.id: st.done for st in self.win.start.steps if not st.optional}
+        # First what every Deck needs, then what you can pick from.
+        self.assertEqual(ids, [None, "steam", "proton", None, "stores", "program", "arcadia", "stream", "decky"])
+        before = {st.id: st.done for st in self.win.start.steps}
         self.assertFalse(before["arcadia"] or before["program"] or before["stores"])
-        self.assertEqual(self.win.start.ring.total, 6)  # (Decky is optional: shown, not counted)
+        self.assertEqual(self.win.start.ring.total, 2)
         self.shot("0-start", self.win)
 
         apps = self.home / "Applications"
@@ -166,7 +166,7 @@ class TestWindow(Env):
         (apps / "Arcadia_x64_SteamDeck.AppImage").write_bytes(b"\x7fELF")
         self.win.start.refresh()
         self.assertTrue(next(st for st in self.win.start.steps if st.id == "arcadia").done)
-        self.assertEqual(self.win.start.ring.done, sum(before.values()) + 1)
+        self.assertEqual(self.win.start.ring.done, before["steam"] + before["proton"])  # (extra: not counted)
 
         from deckhand.app import select_row
 
@@ -190,19 +190,66 @@ class TestWindow(Env):
         page = self.win.start
         self.win.switch_section("start")
         self.pump()
-        decky = next(st for st in page.steps if st.id == "decky")
-        self.assertTrue(decky.optional)
-        row = [page.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(page.list.count())].index("decky")
         from deckhand.widgets import PILL_ROLE
-        self.assertEqual(page.list.item(row).data(PILL_ROLE), "Optional")
+        pills = {page.list.item(i).data(Qt.ItemDataRole.UserRole): page.list.item(i).data(PILL_ROLE)
+                 for i in range(page.list.count())}
+        self.assertEqual((pills["steam"], pills["decky"]), ("To do", None))  # (what is yours to pick is no chore)
         left = start.to_go(page.steps)
-        self.assertEqual(left, sum(not st.done for st in page.steps if st.id != "decky"))
+        self.assertEqual(left, sum(not st.done for st in page.steps if st.id in ("steam", "proton")))
         self.assertIn(f"{left} step", page.summary.text())
         first_left = next(st.id for st in page.steps if not st.done and not st.optional)
         self.assertEqual(page.list.currentItem().data(Qt.ItemDataRole.UserRole), first_left)
         self.win.go_hub()
         self.pump()
         self.assertIn(f"{left} step", self.win.hub.cards["start"].detail)  # the home screen agrees
+
+    def test_start_is_finished_with_what_every_deck_needs(self):
+        from deckhand import start
+        exe = self.home / ".local/bin/deckhand"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("")
+        self.addCleanup(setattr, start, "self_exe", start.self_exe)
+        start.self_exe = lambda: exe
+        core.add_steam_shortcut("Deckhand", str(exe), str(exe.parent), roots=[self.steam])
+        self.win.go_hub()
+        self.pump()
+        self.assertEqual(self.win.hub.cards["start"].detail, "All set up")
+        self.assertIs(QApplication.focusWidget(), self.win.hub.cards["install"])
+        page = self.win.start
+        self.win.switch_section("start")
+        self.assertEqual((page.ring.done, page.ring.total), (2, 2))
+        self.assertIn("Your Deck is ready", page.summary.text())
+        self.assertEqual(page.list.currentItem().data(Qt.ItemDataRole.UserRole), "stores")
+        # Installing something and uninstalling it again leaves the Deck as finished as it was.
+        lib = core.Library(self.paths)
+        lib.upsert(core.App(id="p1", name="Game", exe="x", prefix="", runtime_name="", runtime_kind="",
+                            runtime_path="", kind="program"))
+        page.refresh()
+        self.assertEqual(start.to_go(page.steps), 0)
+        lib.remove("p1")
+        page.refresh()
+        self.assertEqual(start.to_go(page.steps), 0)
+
+    def test_deckhand_open_in_game_mode_is_in_steam(self):
+        from deckhand import start
+        exe = self.tmp / "deckhand"
+        exe.write_text("")
+        self.assertFalse(start.steps(self.paths, roots=[], exe=exe, entries=[], running=True)[0].done)
+        os.environ["XDG_CURRENT_DESKTOP"] = "gamescope"
+        self.assertTrue(start.steps(self.paths, roots=[], exe=exe, entries=[], running=True)[0].done)
+
+    def test_solstice_and_nexus_count_for_streaming_and_stores(self):
+        from deckhand import start
+
+        def done():
+            return {st.id for st in start.steps(self.paths, roots=[], exe=None, entries=[]) if st.done}
+        self.assertFalse({"stream", "stores"} & done())
+        apps = self.home / "Applications"
+        apps.mkdir(exist_ok=True)
+        (apps / "Solstice.AppImage").write_bytes(b"solstice")
+        self.assertIn("stream", done())
+        (apps / "Nexus-Launcher.AppImage").write_bytes(b"nexus")
+        self.assertIn("stores", done())
 
     def test_without_proton_the_program_step_says_to_do_proton_first(self):
         from deckhand import start

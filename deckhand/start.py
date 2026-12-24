@@ -1,4 +1,4 @@
-"""The Start checklist: what a new Steam Deck needs, and which of it is already done."""
+"""The Start checklist: what every Steam Deck needs, then what you can pick from, and which of it is already done."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ class Step:
     detail: str
     done: bool
     glyph: str
-    optional: bool = False  # nice to have: shown, but not counted in "steps to go"
+    optional: bool = False  # yours to pick: shown, but never counted in "steps to go" (nobody wants all of it)
 
 
 def to_go(steps: list[Step]) -> int:
@@ -44,15 +44,18 @@ def steps(paths: core.Paths, roots: Iterable[Path] | None = None, home: Path | N
         protons = []
     store = any(stores.installed(s, library) for s in stores.STORES) or any(
         stores.spots(s, entries, paths.launchers) for s in stores.STORES)
-    stream = "stream" in kinds or any(streaming.spots(s, entries, paths.launchers) for s in streaming.SERVICES)
-    in_steam = bool(exe and core.find_shortcut(str(exe), entries=entries))
+    store = store or addons.nexus_app(home) is not None
+    # (Solstice streams your PC's games: with it, streaming is set up.)
+    stream = "stream" in kinds or addons.solstice_app(home) is not None or any(streaming.spots(s, entries, paths.launchers) for s in streaming.SERVICES)
+    # (Open in Game Mode, it was started from the Steam library: whatever Steam's saved list says, it's there.)
+    in_steam = core.in_game_mode() or bool(exe and core.find_shortcut(str(exe), entries=entries))
     # Handed to the running Steam, which hasn't saved its list since: it's there, Steam just hasn't written it down
     # (offering to add it again would make a second copy).
     sent_at = float(paths.state().get("self_steam_requested_at") or 0)
     sent = bool(exe and not in_steam and sent_at and (core.steam_is_running() if running is None else running)
                 and core.shortcuts_saved_at(roots) < sent_at)
-    # In the order a new Deck needs them: open Deckhand from Game Mode, the Proton that Windows games run on, then
-    # games (stores first: most people have a library already), then the extras.
+    # First what every Deck needs: Deckhand opened from Game Mode, and the Proton that Windows games run on. Then what
+    # you like, games first. That part has no end to reach: someone who doesn't want retro games is done without them.
     return [
         Step("steam", "Deckhand in Game Mode",
              "In your Steam library: open it from Game Mode" if in_steam
@@ -62,14 +65,14 @@ def steps(paths: core.Paths, roots: Iterable[Path] | None = None, home: Path | N
              f"Ready: {protons[0].name}" if protons else "Windows games and stores run on it: get GE-Proton",
              bool(protons), "plus"),
         Step("stores", "Your game stores", "Epic and GOG (Heroic), Battle.net, EA, Ubisoft and more: your games in Steam",
-             store, "bag"),
+             store, "bag", optional=True),
         Step("program", "A Windows game or program",
              "Pick a setup file; it ends up in Steam" if protons else "Do Proton first, then pick a setup file",
-             "program" in kinds, "download"),
+             "program" in kinds, "download", optional=True),
         Step("arcadia", "Retro games with Arcadia", "Deckhand's sister app: ROMs, emulators, BIOS and saves",
-             addons.arcadia_app(home) is not None, "disc"),
-        Step("stream", "Game streaming", "Xbox Cloud Gaming, GeForce NOW, Moonlight, PlayStation Remote Play…",
-             stream, "signal"),
-        Step("decky", "Decky Loader", "Optional: plugins for the Quick Access menu",
+             addons.arcadia_app(home) is not None, "disc", optional=True),
+        Step("stream", "Game streaming", "Xbox Cloud Gaming, GeForce NOW, your own PC, PlayStation Remote Play…",
+             stream, "signal", optional=True),
+        Step("decky", "Decky Loader", "Plugins for the Quick Access menu",
              addons.decky_version(home) is not None, "plus", optional=True),
     ]

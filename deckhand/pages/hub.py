@@ -280,7 +280,7 @@ class HubPage(Page):
         steamos = core.steamos_version()
         self.steamos.setText(f"SteamOS {steamos}")
         self.steamos.setVisible(bool(steamos))
-        left = start.to_go(start.steps(self.win.paths, exe=start.self_exe()))
+        self.left = left = start.to_go(start.steps(self.win.paths, exe=start.self_exe()))
         self.cards["start"].set_detail(f"{left} step{'s' * (left != 1)} to go" if left else "All set up")
         count = len(self.win.library.load())
         self.cards["installed"].set_detail(f"{count} program{'s' * (count != 1)}" if count else "Nothing installed yet")
@@ -298,8 +298,7 @@ class HubPage(Page):
         if came_from in self.cards or came_from == "updates":
             self.cards.get(came_from, self.status).setFocus()
             return
-        first_run = self.cards["start"].detail != "All set up"
-        (self.cards["start"] if first_run else self.cards["install"]).setFocus()
+        (self.cards["start"] if self.left else self.cards["install"]).setFocus()
 
     def hints(self):
         return [("A", "Open", self.win.nav_activate), ("☰", "Menu", self.win.open_menu)]
