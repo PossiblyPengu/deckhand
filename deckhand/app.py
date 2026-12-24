@@ -97,6 +97,7 @@ class MainWindow(QMainWindow):
         self.installing = False  # from the start of an install until it's in Steam, or over
         self.install_from = ""  # the store whose page it was started from
 
+        self.turning = False  # while another page comes on screen
         self.tab = "home"  # the tab that's open, or that the page on screen was opened from
         self.home, self.get, self.mine = HomePage(self), GetPage(self), MinePage(self)
         self.app = AppPage(self)
@@ -205,7 +206,9 @@ class MainWindow(QMainWindow):
         return False
 
     def go(self, page: Page) -> None:
+        self.turning = True  # (Qt puts the focus somewhere on the page itself: not where you were, or will be)
         self.stack.setCurrentWidget(page)
+        self.turning = False
         self.show_top()
         page.enter()
         self.update_hints()
@@ -233,7 +236,8 @@ class MainWindow(QMainWindow):
 
     def _focus_changed(self, _old, new) -> None:
         page = self.stack.currentWidget()
-        if isinstance(page, TabPage) and new is not None and new.isVisible() and page.isAncestorOf(new):
+        if (isinstance(page, TabPage) and not self.turning and new is not None and new.isVisible()
+                and page.isAncestorOf(new)):
             page.focus_moved(new)
         self.update_hints()
 
@@ -299,7 +303,7 @@ class MainWindow(QMainWindow):
         self.update_hints()
         focus = QApplication.focusWidget()
         if Sheet.current is None and isinstance(page, (TabPage, AppPage)) and (focus is None or not focus.isVisible()):
-            page.enter()  # (what the controller was on is gone)
+            page.settle()  # (what the controller was on is gone)
 
     def measured(self, key: str) -> None:
         """The room a program takes is known now."""
@@ -809,7 +813,7 @@ class MainWindow(QMainWindow):
     # ── versions ─────────────────────────────────────────────────────────
 
     def read_versions(self) -> None:
-        """Read which apps are on the Deck, and in which version, in the background (apps update themselves, and Discover
+        """Read which apps are on the Deck, and their versions, in the background (apps update themselves, and Discover
         installs, updates and removes them too)."""
         if self.closing:
             return
@@ -1094,8 +1098,8 @@ class MainWindow(QMainWindow):
             self.flash("Some of it couldn't be deleted: restart the Deck, then try again" if not gone else
                        f"Deleted — freed {core.human_size(size)}" if size else "Deleted")
 
-        self.run_job(f"leftover:{compat.name}", "Deleting it…", lambda _s: core.remove_tree(compat), finished, "uninstall",
-                     "Couldn't delete it")
+        self.run_job(f"leftover:{compat.name}", "Deleting it…", lambda _s: core.remove_tree(compat), finished,
+                     "uninstall", "Couldn't delete it")
 
     def finish_leftover(self, compat: Path) -> None:
         """An unfinished install: find what it installed, and go on from there."""
@@ -1309,8 +1313,8 @@ class MainWindow(QMainWindow):
     def _uninstall_in_background(self, app_id: str, name: str, work: Callable[[], bool], said: str = "",
                                  kind: str = "uninstall", after: Callable[[], None] = lambda: None,
                                  flatpak: str | None = "") -> None:
-        """Uninstall a Linux app; `work` says whether its shortcut was left in Steam. `flatpak`: the Flathub app that goes
-        (its own when not said, None when only its shortcut goes)."""
+        """Uninstall a Linux app; `work` says whether its shortcut was left in Steam. `flatpak`: the Flathub app that
+        goes (its own when not said, None when only its shortcut goes)."""
         def finished(left_in_steam: bool) -> None:
             self.flash(said or f"{name} uninstalled")
             if flatpak is None:
@@ -1548,6 +1552,7 @@ class MainWindow(QMainWindow):
     def back_up_saves(self, app: core.App) -> None:
         if self.busy_with("saves"):
             return
+
         def finished(archive: Path | None) -> None:
             if archive is None:
                 self.flash(f"No saves found in {app.name}'s Windows folder", ms=5000)
@@ -1714,6 +1719,7 @@ class MainWindow(QMainWindow):
     def check_addon_updates(self) -> None:
         if any(getattr(w, "kind", "") == "addon-updates" for w in self.workers):
             return
+
         # (Deckhand's own update: check_for_updates.)
         def look(_s) -> tuple[list[updates.Found], updates.Report]:
             report = updates.Report()
@@ -2098,8 +2104,8 @@ CHECK_AGAIN_AFTER = 3600.0  # seconds: opening My apps checks for updates again 
 
 
 def read_deck(paths: core.Paths) -> tuple[dict[str, str], set[str]]:
-    """What is on the Deck (this asks Flatpak and looks into files, so it runs in the background): every app of ours with
-    its version, and the Flathub apps, plus "local:<id>" for a copy of one that came another way."""
+    """What is on the Deck (this asks Flatpak and looks into files, so it runs in the background): every app of ours
+    with its version, and the Flathub apps, plus "local:<id>" for a copy of one that came another way."""
     found = streaming.installed_versions()
     streaming.give_access_to_installed(set(found))
     services = [*streaming.SERVICES, *(s.service for s in stores.STORES if not s.is_windows)]

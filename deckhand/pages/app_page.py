@@ -9,12 +9,12 @@ from .. import addons, shelf, stores, streaming
 from ..tiles import BigPicture, FactRow, JobLine, OptionCard, OptionGrid, Scroller
 from ..widgets import button, label
 from .addons import AddonActions
-from .common import Page, app_picture
+from .common import Page, ago, app_picture
 from .programs import ProgramActions
 from .stores import StoreActions
 from .streaming import StreamActions
 from .tab import program_picture
-from .view import View
+from .view import Fact, View
 
 
 class AppPage(AddonActions, StoreActions, StreamActions, ProgramActions, Page):
@@ -92,6 +92,12 @@ class AppPage(AddonActions, StoreActions, StreamActions, ProgramActions, Page):
                 else what != "player" or deck.here(self.app_id))
 
     def view(self) -> View:
+        view, at = self._view(), addons.updated_at(self.win.paths, self.app_id)
+        if at and self.win.deck.here(self.app_id):
+            view.facts.append(Fact("Updated", ago(at)))
+        return view
+
+    def _view(self) -> View:
         what, app_id = shelf.kind(self.app_id), self.app_id
         if what == "deckhand":
             return self.deckhand_view()
@@ -174,6 +180,9 @@ class AppPage(AddonActions, StoreActions, StreamActions, ProgramActions, Page):
 
     def enter(self) -> None:
         self.refresh()
+        self.settle()
+
+    def settle(self) -> None:
         if self.shown is not None:
             self.focus_first()
 

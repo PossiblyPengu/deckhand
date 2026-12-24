@@ -10,12 +10,13 @@ ABOUT = {
     "arcadia": ("Pick a console, then a game, and it starts in the right emulator. Its Setup screen sorts your ROMs, "
                 "installs the emulators, checks BIOS files and syncs saves."),
     "nexus": ("Plays your Xbox and Game Pass PC games. It's unofficial and still experimental, so some games run badly "
-              "or not at all. You need a Microsoft account and a licence for each game. Once it's here: open it, install "
-              "the Nexus Runtime in its Settings, and sign in (a mouse or the touchscreen helps)."),
-    "solstice": ("Streams your gaming PC's games to the Deck, with your library, picture quality and the PC's side in one "
-                 "app. Install Solstice on the PC too: its Windows installer is in the same releases."),
+              "or not at all. You need a Microsoft account and a licence for each game. Once it's here: open it, "
+              "install the Nexus Runtime in its Settings, and sign in (a mouse or the touchscreen helps)."),
+    "solstice": ("Streams your gaming PC's games to the Deck, with your library, picture quality and the PC's side in "
+                 "one app. Install Solstice on the PC too: its Windows installer is in the same releases."),
 }
-KEEPS = {"arcadia": "Keeps your games and saves", "nexus": "Keeps games and sign-in", "solstice": "Keeps your PCs and settings"}
+KEEPS = {"arcadia": "Keeps your games and saves", "nexus": "Keeps games and sign-in",
+         "solstice": "Keeps your PCs and settings"}
 GE_USE = ("Deckhand uses it for new installs straight away. For a Steam game, restart Steam, then pick it under "
           "⚙ → Properties → Compatibility.")
 
@@ -142,8 +143,8 @@ class AddonActions:
     def _ge_view(self, a: addons.Addon) -> View:
         have, info = proton.installed(), self.win.info(a.id)
         if not have:
-            return View(a.name, a.blurb, "Proton with extra fixes and video codecs, by GloriousEggroll. Deckhand downloads "
-                        f"it from GitHub, checks it, and puts it with Steam's compatibility tools. {GE_USE}",
+            return View(a.name, a.blurb, "Proton with extra fixes and video codecs, by GloriousEggroll. Deckhand "
+                        f"downloads it from GitHub, checks it, and puts it with Steam's compatibility tools. {GE_USE}",
                         version_facts(info), Option("Install", "", self._install_ge))
         options = [Option("Uninstall", "Which one is asked" if len(have) > 1 else "Games on it switch to another",
                           lambda: self._uninstall_ge(have), danger=True)]
@@ -222,7 +223,8 @@ class AddonActions:
                "use a temporary one.")
         info = self.win.info(a.id)
         if addons.decky_version() is None:
-            return View(a.name, a.blurb, how, version_facts(info), Option("Install", "", lambda: self._decky("release")),
+            return View(a.name, a.blurb, how, version_facts(info),
+                        Option("Install", "", lambda: self._decky("release")),
                         [Option("Install the prerelease", "Only on SteamOS beta", lambda: self._decky("prerelease"))])
         newest = lambda: self._decky("update to latest release")  # noqa: E731
         options = [Option("Get the prerelease", "Only on SteamOS beta",

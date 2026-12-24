@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import artwork, theme
+from . import theme
 
 
 def label(text: str = "", obj: str = "", wrap: bool = True) -> QLabel:
@@ -31,20 +31,6 @@ def label(text: str = "", obj: str = "", wrap: bool = True) -> QLabel:
         lab.setObjectName(obj)
     lab.setWordWrap(wrap)
     return lab
-
-
-class StatusLine(QLabel):
-    """What a page is doing, under its list: takes no room while there's nothing to say."""
-
-    def __init__(self):
-        super().__init__("")
-        self.setObjectName("muted")
-        self.setWordWrap(True)
-        self.hide()
-
-    def setText(self, text: str) -> None:  # noqa: N802
-        super().setText(text)
-        self.setVisible(bool(text))
 
 
 def button(text: str, obj: str = "", slot: Callable | None = None) -> QPushButton:
@@ -487,7 +473,8 @@ class Sheet(QWidget):
             grid.addWidget(label(heading.upper(), "section", wrap=False), 0, col)
             for row in range(count):
                 b = self.buttons[i]
-                b.setStyleSheet("font-size: 16px; padding: 6px 18px; min-height: 30px; border-radius: 20px; text-align: left;")
+                b.setStyleSheet("font-size: 16px; padding: 6px 18px; min-height: 30px; border-radius: 20px; "
+                                "text-align: left;")
                 b.setSizePolicy(QSizePolicy.Policy.Ignored, b.sizePolicy().verticalPolicy())
                 b.setMinimumWidth(0)
                 grid.addWidget(b, row + 1, col)
@@ -816,7 +803,6 @@ class Toast(QWidget):
 
 PILL_ROLE = Qt.ItemDataRole.UserRole + 1  # the status shown as a pill on the right of a card row
 TONE_ROLE = Qt.ItemDataRole.UserRole + 2  # "done" (green), "todo" (plain) or "busy" (accent)
-HEADING_ROLE = Qt.ItemDataRole.UserRole + 3  # a heading over a group of rows (not a row you can pick)
 SUB_ROLE = Qt.ItemDataRole.UserRole + 4  # what to draw under the name, when that isn't the rest of the text
 VERSION_ROLE = Qt.ItemDataRole.UserRole + 5  # (version, what it means, tone): beside the pill
 
@@ -842,21 +828,16 @@ class CardDelegate(QStyledItemDelegate):
     name is SUB_ROLE when the row has one, else the rest of that text without the part that's the pill."""
 
     H = 80
-    HEADING_H = 42
     ICON = 48
     PILL_W = 132  # (pills are right-aligned in this much room, so the versions beside them line up)
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(option.rect.width(), self.HEADING_H if index.data(HEADING_ROLE) else self.H)
+        return QSize(option.rect.width(), self.H)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index) -> None:
         p.save()
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
                          | QPainter.RenderHint.SmoothPixmapTransform)
-        if index.data(HEADING_ROLE):
-            self.paint_heading(p, QRectF(option.rect), index)
-            p.restore()
-            return
         r = QRectF(option.rect).adjusted(2, 3, -2, -3)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         focused = selected and option.widget is not None and option.widget.hasFocus()
@@ -878,13 +859,6 @@ class CardDelegate(QStyledItemDelegate):
         right = self.paint_right(p, r, index, selected or focused)
         self.paint_words(p, QRectF(x, r.y(), max(10.0, right - x), r.height()), index, selected)
         p.restore()
-
-    def paint_heading(self, p: QPainter, r: QRectF, index) -> None:
-        """A group's heading: small and quiet, like a section label."""
-        p.setFont(_font(15, True))
-        p.setPen(QColor(theme.MUTED))
-        p.drawText(r.adjusted(18, 10, -18, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
-                   str(index.data(Qt.ItemDataRole.DisplayRole) or "").upper())
 
     def paint_pill(self, p: QPainter, r: QRectF, index, on: bool) -> float:
         """The status, right-aligned in the row. Returns where it starts."""

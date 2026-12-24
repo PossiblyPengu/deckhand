@@ -27,7 +27,8 @@ class StoreActions:
         names = outside_names(self.win.deck.outside[s.id], s.name)
         info = self.win.info(s.id)
         add = Option("Add Deckhand's too", "A second copy" if s.is_windows else "A second shortcut",
-                     (lambda: self._install_store(s)) if s.is_windows else (lambda: self.win.set_up_store(s)), aside=True)
+                     (lambda: self._install_store(s)) if s.is_windows else (lambda: self.win.set_up_store(s)),
+                     aside=True)
         facts = version_facts(info) if info.state != versions.MISSING else []
         options, main = [add], None
         if info.state == versions.UPDATE:
@@ -35,8 +36,8 @@ class StoreActions:
         if not s.is_windows and s.app in self.win.deck.flatpaks:
             options.append(Option("Uninstall", "Keeps its settings", lambda: self.win.uninstall_flatpak(s.app),
                                   danger=True))
-        return View(s.name, s.blurb, f"It's in your Steam library ({names}), added outside Deckhand. Nothing to do: open "
-                    "it from there.", [*facts, steam_fact("yours")], main, options)
+        return View(s.name, s.blurb, f"It's in your Steam library ({names}), added outside Deckhand. Nothing to do: "
+                    "open it from there.", [*facts, steam_fact("yours")], main, options)
 
     # ── Linux apps, from Flathub ─────────────────────────────────────
 
@@ -85,9 +86,9 @@ class StoreActions:
         info = self.win.info(s.id)
         if app is None:
             return View(s.name, s.blurb, sentences(
-                f"Deckhand downloads the official installer (from {s.site}): click through it as usual. If {s.name} opens "
-                "by itself at the end, close it or pick “Installer is done — continue”. Sign in the first time you open "
-                "it; you install and play its games from inside it.", s.note, ANTI_CHEAT),
+                f"Deckhand downloads the official installer (from {s.site}): click through it as usual. If {s.name} "
+                "opens by itself at the end, close it or pick “Installer is done — continue”. Sign in the first time you "
+                "open it; you install and play its games from inside it.", s.note, ANTI_CHEAT),
                 [Fact("On this Deck", "Not yet", "muted"), Fact("Kind", "Windows app")],
                 Option("Install", "", lambda: self._install_store(s)))
         view = self.program_view(app)
@@ -112,4 +113,4 @@ class StoreActions:
             self.win.tell(s.name, "Something else was being installed when its download was ready. Start it again when "
                           "that's done.")
             return
-        self.win.start_install(installer, name=s.name)
+        self.win.start_install(installer, name=s.name, app_id=s.id)

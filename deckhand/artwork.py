@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import math
 import zlib
 from pathlib import Path
 
@@ -422,24 +421,27 @@ def _deckhand_art(p: QPainter, kind: str, w: int, h: int) -> None:
         p.restore()
 
 
+ARCADIA_GLOW = ("#f7b2c4", "#b9c7f2")
+
+
 def _arcadia_art(p: QPainter, kind: str, w: int, h: int) -> None:
     if kind == "_logo":
         _wordmark(p, QRectF(0, 0, w, h), "Arcadia", 170, ARCADIA_INK, ARCADIA_DOT)
         return
     _art_bg(p, w, h, "arcadia")
     if kind == "p":
-        _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, theme.HUB_TINTS[0], 110)
-        _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, theme.HUB_TINTS[1], 90)
+        _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, ARCADIA_GLOW[0], 110)
+        _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, ARCADIA_GLOW[1], 90)
         draw_arcadia_mark(p, QRectF(w * 0.23, h * 0.23, w * 0.54, w * 0.54))
         _wordmark(p, QRectF(40, h * 0.64, w - 80, h * 0.16), "Arcadia", 96, ARCADIA_INK, ARCADIA_DOT)
     elif kind == "":
-        _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, theme.HUB_TINTS[0], 110)
-        _glow(p, w, h, w * 0.75, h * 0.8, h * 0.8, theme.HUB_TINTS[1], 90)
+        _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, ARCADIA_GLOW[0], 110)
+        _glow(p, w, h, w * 0.75, h * 0.8, h * 0.8, ARCADIA_GLOW[1], 90)
         draw_arcadia_mark(p, QRectF(70, h * 0.5 - h * 0.34, h * 0.68, h * 0.68))
         _wordmark(p, QRectF(380, 60, w - 440, h - 120), "Arcadia", 104, ARCADIA_INK, ARCADIA_DOT)
     else:
-        _glow(p, w, h, w * 0.25, h * 0.3, h * 1.1, theme.HUB_TINTS[0], 110)
-        _glow(p, w, h, w * 0.8, h * 0.75, h * 0.9, theme.HUB_TINTS[1], 90)
+        _glow(p, w, h, w * 0.25, h * 0.3, h * 1.1, ARCADIA_GLOW[0], 110)
+        _glow(p, w, h, w * 0.8, h * 0.75, h * 0.9, ARCADIA_GLOW[1], 90)
         p.save()
         p.setOpacity(0.16)
         draw_arcadia_mark(p, QRectF(w - h * 0.92, h * 0.08, h * 0.84, h * 0.84))

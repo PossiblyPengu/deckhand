@@ -125,11 +125,19 @@ class TabPage(Page):
         return next((next(iter(s.grid.tiles.values())) for s in self.sections if s.grid.tiles), None)
 
     def enter(self) -> None:
+        at, last = self.at, self.last
         self.refresh()
+        if not at or self.tile(at) is not None:  # (a tile that's gone since: the one beside it)
+            self.at, self.last = at, last
+        self.settle()
+
+    def settle(self) -> None:
+        """Put the controller where it was on this tab, or where it starts."""
         if self.search_open:
             self.search.setFocus()
             return
-        w = self.tile(self.at) or (self.last if self.last is not None and self.last.isVisible() else None) or self.first()
+        last = self.last if self.last is not None and self.last.isVisible() else None
+        w = self.tile(self.at) or last or self.first()
         if w is not None:
             w.setFocus()
 

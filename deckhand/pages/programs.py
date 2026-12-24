@@ -45,7 +45,8 @@ class ProgramActions:
                           lambda: self.win.back_up_saves(app)), *options]
         if backups:
             n = len(backups)
-            options.append(Option("Restore saves", f"{n} backup{'s' * (n != 1)}, {core.human_size(core.files_size(backups))}",
+            room = core.human_size(core.files_size(backups))
+            options.append(Option("Restore saves", f"{n} backup{'s' * (n != 1)}, {room}",
                                   lambda: self.win.restore_saves(app)))
         files = installer_files(app)
         if files:
@@ -130,8 +131,8 @@ class ProgramActions:
         name = self.win.deck.name(key)
         facts = [Fact("Takes", core.human_size(size) if size is not None else "…"), steam_fact("out")]
         if core.prefix_in_use(compat):
-            return View(name, "Unfinished install", "Its installer is still running (Deckhand was closed while it ran). Let "
-                        "it finish, then come back here to add the program to Steam.", facts)
+            return View(name, "Unfinished install", "Its installer is still running (Deckhand was closed while it ran). "
+                        "Let it finish, then come back here to add the program to Steam.", facts)
         return View(name, "Unfinished install", "Deckhand was closed before the program was added to Steam. If the "
                     "installer got far enough, it can still be finished.", facts,
                     Option("Finish setup", "", lambda: self.win.finish_leftover(compat)),

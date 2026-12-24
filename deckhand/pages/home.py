@@ -1,4 +1,4 @@
-"""Home: how things stand, what is waiting (setup files, installs that didn't finish), and what is good to start with."""
+"""Home: how things stand, what is waiting (setup files, installs that didn't finish), what is good to start with."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -135,7 +135,8 @@ class HomePage(TabPage):
         self.update_btn.setText("Update all" if len(itself) > 1 else "Update now")
         checked = win.updates_checked_line()
         if win.updates_checking() and not waiting:
-            self.banner.show_state("Checking for updates…", ["What is on this Deck, and the newest of each"], "", "busy")
+            self.banner.show_state("Checking for updates…", ["What is on this Deck, and the newest of each"], "",
+                                   "busy")
             return
         infos = [win.info(i, state) for i in versions.catalog() if i in win.have]
         title, parts, tone = updates.standing(infos, bool(checked))

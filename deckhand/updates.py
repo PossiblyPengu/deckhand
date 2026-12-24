@@ -46,6 +46,7 @@ RUN_ORDER = ("arcadia", "nexus", "solstice", "ge-proton", "deckhand")
 
 name_of = versions.name
 
+
 def by_itself(part: str) -> bool:
     """Can the update page update this one without asking you for anything?"""
     t = versions.tracked(part)
@@ -96,8 +97,9 @@ def standing(infos: list[versions.Info], checked: bool) -> tuple[str, list[str],
     if new:
         return "No updates found", [f"Not checked yet: {few(new, len(asked))}"], "busy"
     itself = sum(i.state == versions.ITSELF for i in infos)
-    said = [f"{len(asked)} app{'s' * (len(asked) != 1)} checked"] + [f"{itself} update{'s' * (itself == 1)} "
-                                                                      f"{'itself' if itself == 1 else 'themselves'}"] * bool(itself)
+    said = [f"{len(asked)} app{'s' * (len(asked) != 1)} checked"]
+    if itself:
+        said.append(f"{itself} update{'s' * (itself == 1)} {'itself' if itself == 1 else 'themselves'}")
     return "Everything is up to date", said, "ok"
 
 

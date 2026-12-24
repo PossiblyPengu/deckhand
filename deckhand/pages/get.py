@@ -34,6 +34,6 @@ class GetPage(TabPage):
         # (A search looks through everything, whichever group was chosen.)
         items = [i for i in shelf.SHELF if (shelf.found(text, i) if text else not self.group or i.group == self.group)]
         self.apps.show_tiles([self.app_tile(i.id, state) for i in items])
-        self.none.setText(f"Nothing here goes by “{text}”.\nA Windows program of your own goes in through Home → Browse "
-                          "files, with its setup file." if text and not items else "")
+        self.none.setText(f"Nothing here goes by “{text}”.\nA Windows program of your own goes in through Home → "
+                          "Browse files, with its setup file." if text and not items else "")
         self.none.setVisible(not items)

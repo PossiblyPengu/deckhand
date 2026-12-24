@@ -27,8 +27,8 @@ class StreamActions:
             options = [*opens, Option("Add Deckhand's too", "A second shortcut", lambda: self.win.set_up_stream(svc),
                                       aside=True)]
             options += self._uninstall_own(own) if as_app else []
-            return View(svc.name, svc.blurb, f"It's in your Steam library ({names}), added outside Deckhand. Nothing to "
-                        "do: play it from there.", facts, update[0] if update else None, options)
+            return View(svc.name, svc.blurb, f"It's in your Steam library ({names}), added outside Deckhand. Nothing "
+                        "to do: play it from there.", facts, update[0] if update else None, options)
         if app is not None and steam != "out":
             return self._stream_in_steam(svc, app, facts, update, opens, info)
         # Not in Steam: adding it is what you came for (an update, when there is one, goes first).
@@ -59,8 +59,8 @@ class StreamActions:
                             Option("Turn Better xCloud off", f"Back to {self._browser_of(svc, False)}",
                                    lambda: self.win.set_up_stream(svc, better_xcloud=False), aside=True)]
             else:
-                text += (f" Better xCloud is {BETTER}. It needs {self._browser_state(svc, True)}, as Google Chrome can't "
-                         "load it.")
+                text += (f" Better xCloud is {BETTER}. It needs {self._browser_state(svc, True)}, as Google Chrome "
+                         "can't load it.")
                 options.append(Option("Turn Better xCloud on", "Sharper picture, in Chromium",
                                       lambda: self.win.set_up_stream(svc, better_xcloud=True), aside=True))
         options.append(self._remove_stream(app))
@@ -100,15 +100,14 @@ class StreamActions:
                     f"load it. {LEAVE}")
         if need:
             size = streaming.download_note(need)
-            first = (f"Deckhand installs {streaming.app_name(need)} from Flathub first" + (
-                f" ({size}, once: every cloud service shares it)" if size and svc.is_web else f" ({size})" if size else "")
-                + ", the same as Discover would.")
+            size = f" ({size}{', once: every cloud service shares it' if svc.is_web else ''})" if size else ""
+            first = f"Deckhand installs {streaming.app_name(need)} from Flathub first{size}, the same as Discover would."
         elif svc.is_web and not (svc.native and svc.native in deck.flatpaks):
             first = f"Opens in {streaming.app_name(streaming.uses(svc, deck.flatpaks))}, which is here already."
         else:
             first = f"{svc.name} is on this Deck, but not in your Steam library."
-        how = (f"It plays full screen with the controller working, and keeps its own sign-in. {LEAVE}" if svc.is_web else
-               "Then it's in your Steam library with its own artwork.")
+        how = (f"It plays full screen with the controller working, and keeps its own sign-in. {LEAVE}"
+               if svc.is_web else "Then it's in your Steam library with its own artwork.")
         return sentences(first, how)
 
     def _add_stream(self, svc: streaming.Service) -> None:
@@ -152,8 +151,8 @@ class StreamActions:
         if app_id == streaming.BETTER_XCLOUD:
             again = Option("Look for a newer one" if main is None else "Get it now", "On GitHub",
                            self._update_better_xcloud)
-            return View(info.name, "A free add-on for Xbox Cloud Gaming", "A sharper picture, stream stats, Xbox remote "
-                        "play and mouse & keyboard, in Chromium. Deckhand gets the newest one before Xbox Cloud Gaming "
+            return View(info.name, "A free add-on for Xbox Cloud Gaming", "A sharper picture, stream stats, Xbox "
+                        "remote play and mouse & keyboard, in Chromium. Deckhand gets the newest one before Xbox Cloud Gaming "
                         "starts. To turn it off, open Xbox Cloud Gaming.", version_facts(info), None, [again])
         names = [a.name for a in self.win.deck.users(app_id)]
         text = (f"{' and '.join(names) if len(names) < 3 else ', '.join(names)} open{'s' * (len(names) == 1)} in it, "

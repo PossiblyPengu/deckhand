@@ -59,7 +59,8 @@ class DonePage(Page):
                    f"My apps → {app.name} → Add to Steam.")
         elif how == "unavailable":
             self.heading.setText(f"✓  {app.name} is installed")
-            msg = "Steam didn't respond, so it wasn't added. " + close_steam_first(f"My apps → {app.name} → Add to Steam")
+            msg = ("Steam didn't respond, so it wasn't added. "
+                   + close_steam_first(f"My apps → {app.name} → Add to Steam"))
         else:
             self.heading.setText(f"✓  {app.name} is installed")
             msg = "No Steam account was found on this Deck, so it couldn't be added to Steam."

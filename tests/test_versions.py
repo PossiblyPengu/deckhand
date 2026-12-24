@@ -243,7 +243,7 @@ class TestInfo(unittest.TestCase):
         self.assertEqual(len({t.name for t in catalog.values()}), len(catalog))
         flatpaks = [t.app for t in catalog.values() if t.app]
         self.assertEqual(len(flatpaks), len(set(flatpaks)))
-        self.assertTrue(set(addons.GAME_ADDONS) <= set(catalog))
+        self.assertTrue({a.id for a in addons.ADDONS} <= set(catalog))
 
     def test_versions_remembered_by_an_older_deckhand_or_damaged_are_no_trouble(self):
         for bad in ({}, {versions.NEWEST: {"arcadia": "0.2.0"}}, {versions.NEWEST: {"arcadia": {"at": "x"}}}):

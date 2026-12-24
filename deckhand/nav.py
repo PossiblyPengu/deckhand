@@ -28,6 +28,7 @@ from . import gamepad
 from .tiles import PillRow, Scroller
 
 _KEY_DIRS = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down", Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right"}
+WIDE = 480  # wider than any tile or button
 _NAV_TYPES = (QAbstractButton, QLineEdit, QAbstractItemView, QPlainTextEdit)
 
 
@@ -252,6 +253,8 @@ class Nav(QObject):
         """Where the D-pad goes from `cur`. In a page that scrolls it stays among what scrolls while there is something
         that way, also when that is out of sight; coming in from outside it lands on something you can see."""
         here, area = _grect(cur), scroller_of(cur)
+        if d in ("up", "down") and here.width() > WIDE:  # (from a search box or a banner: to the first thing under it)
+            here.setWidth(WIDE // 3)
 
         def pick(some: list[QWidget]) -> QWidget | None:
             return nearest(here, [(w, _grect(w)) for w in some], d)
