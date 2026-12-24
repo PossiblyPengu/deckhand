@@ -1,9 +1,11 @@
-See what you have, and what's newest. The home screen says how everything on your Deck stands, and a new Updates page lists every app with the version on this Deck beside the newest one. Games, Stream, Tools and Installed show versions too, and each app's dialog starts with them.
+A new Deckhand to use: three tabs instead of six cards, and a page for every app instead of pop-up boxes. The colours are the same.
 
-Update all now covers the apps from Flathub as well (Heroic, Moonlight, Chrome and the others), shows how far each one is, and says why when one fails. Installing from Flathub shows a percentage too, and Cancel stops a download right away.
+L1 and R1 switch between Home, Get apps and My apps from anywhere. Home starts with what needs you: updates, what a new Deck still has to have, installs that didn't finish, and the setup files on your Deck. Get apps has every store, streaming service and tool as tiles, about fifteen to a screen, and a search that knows what they're for ("epic", "roms"). My apps is what's on this Deck, updates first.
 
-Start can be finished: only Deckhand in your Steam library and Proton count, and the rest is a list to pick from. Solstice counts as game streaming.
+A on a tile opens the app's own page: the version you have beside the newest one, whether it's in Steam, and everything you can do with it. The most useful button is already selected, and never one that removes something. B goes back to the tile you came from.
 
-Uninstall now uninstalls the app itself. From Installed, Discord, Solstice, Arcadia and others only lost their Steam shortcut. A running game is closed first, read-only folders are deleted too, apps with two versions or on an SD card go completely, and if something can't be removed Deckhand says so and keeps it listed. Installed also lists apps without a Steam shortcut.
+While something installs, its tile and its page show how far it is, and you can carry on elsewhere. L2 and R2 jump a screenful, so a long page takes a couple of presses.
 
-The menu is sorted into groups, a page no longer leaves an empty band under its list, and what couldn't be checked is never called up to date.
+Solstice has its new ring icon here and in your Steam library too. Deckhand still used the old one.
+
+An update started from an app's page brings you back to that page, a store's installer leads back to the store, and messages no longer cover the buttons at the bottom.

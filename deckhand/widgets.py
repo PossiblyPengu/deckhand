@@ -727,12 +727,20 @@ class Toast(QWidget):
 
     MAX = 3
     BOTTOM = 70  # above the hint bar
+    BUTTONS = 72  # and above a page's row of buttons, when it has one there
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.notices: list[tuple[Notice, QTimer]] = []
+        self.over_buttons = False
         self.hide()
+
+    def keep_clear(self, buttons: bool) -> None:
+        """Does the page on screen have a row of buttons at the bottom? Then stay above that."""
+        if buttons != self.over_buttons:
+            self.over_buttons = buttons
+            self._place()
 
     def text(self) -> str:
         """The newest message (for tests and screen readers)."""
@@ -780,7 +788,7 @@ class Toast(QWidget):
     def _place(self, animate_new: Notice | None = None) -> None:
         from PyQt6.QtCore import QPoint, QPropertyAnimation
 
-        y = self.height() - self.BOTTOM
+        y = self.height() - self.BOTTOM - (self.BUTTONS if self.over_buttons else 0)
         for n, _t in reversed(self.notices):
             y -= n.height()
             target = QPoint((self.width() - n.width()) // 2, y)

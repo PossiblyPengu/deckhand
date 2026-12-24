@@ -42,7 +42,7 @@ SHELF = (
     Item("moonlight", "stream", "Moonlight", "From your gaming PC", "sunshine nvidia gamestream"),
     Item("chiaki-ng", "stream", "chiaki-ng", "From your PlayStation", "remote play ps4 ps5 chiaki"),
     Item("greenlight", "stream", "Greenlight", "From your Xbox", "xcloud remote play microsoft"),
-    Item("amazon-luna", "stream", "Amazon Luna", "Luna and Prime, streamed", "prime gaming"),
+    Item("amazon-luna", "stream", "Amazon Luna", "Luna and Prime games", "prime gaming streamed"),
     Item("boosteroid", "stream", "Boosteroid", "Your games, streamed", "cloud"),
     Item("epic", "stores", "Epic Games", "Epic's own app", "epic games launcher fortnite windows"),
     Item("rockstar", "stores", "Rockstar Games", "GTA, Red Dead", "rockstar games launcher windows"),
@@ -181,7 +181,8 @@ class OnDeck:
 
     def name(self, app_id: str) -> str:
         if app_id in self.leftovers:
-            return core.load_install_info(self.leftovers[app_id]).get("name") or self.leftovers[app_id].name
+            return core.load_install_info(self.leftovers[app_id]).get("name") or \
+                core.guess_name(Path(f"{self.leftovers[app_id].name}.exe"))
         if app_id in BY_ID:
             return BY_ID[app_id].name
         app = self.apps.get(app_id)

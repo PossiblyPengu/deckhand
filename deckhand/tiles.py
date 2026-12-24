@@ -143,6 +143,9 @@ class AppTile(Pressable):
         left, width = r.x() + self.PAD - 2, r.width() - 2 * self.PAD + 4
         nf, lf = font(18, True), font(15)
         nm, lm = QFontMetrics(nf), QFontMetrics(lf)
+        if nm.horizontalAdvance(d.name) > width:  # (a long name on a narrow tile)
+            nf = font(16, True)
+            nm = QFontMetrics(nf)
         bottom = r.bottom() - 18
         p.setFont(lf)
         p.setPen(new_color() if d.new else QColor(theme.TEXT_DIM if focused else theme.MUTED))

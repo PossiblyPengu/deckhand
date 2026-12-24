@@ -104,8 +104,7 @@ class HomePage(TabPage):
         self.update_btn.hide()
         news.addWidget(self.update_btn)
         self.body.addLayout(news)
-        self.needed = self.add_section("Set up your Deck")
-        self.unfinished = self.add_section("Didn't finish")
+        self.needed = self.add_section("")  # what this Deck still needs, and installs that didn't finish
         self.files = self.add_section("Setup files")
         self.suggested = self.add_section("Good to start with")
         self.body.addStretch(1)
@@ -117,11 +116,12 @@ class HomePage(TabPage):
         state = win.paths.state()
         self._show_standing(state)
         steps = start.steps(win.paths, exe=start.self_exe(), entries=win.deck.entries)
-        self.needed.show_tiles(TileData(f"step:{st.id}", {"proton": "Get Proton", "steam": "Add to Steam"}[st.id],
-                                        {"proton": "Windows games run on it", "steam": "Deckhand in Game Mode"}[st.id],
-                                        glyph=st.glyph, mark="To do", tone="new")
-                               for st in steps if not st.optional and not st.done)
-        self.unfinished.show_tiles(self.app_tile(k, state) for k in win.deck.leftovers)
+        needed = [TileData(f"step:{st.id}", {"proton": "Get Proton", "steam": "Add to Steam"}[st.id],
+                           {"proton": "Windows games run on it", "steam": "For Game Mode"}[st.id],
+                           glyph=st.glyph, mark="To do", tone="new") for st in steps if not st.optional and not st.done]
+        unfinished = [self.app_tile(k, state) for k in win.deck.leftovers]
+        self.needed.show_tiles([*needed, *unfinished], "Needs you" if needed and unfinished else
+                               "Set up your Deck" if needed else "Didn't finish")
         self._show_files()
         wanted = {i for st in steps if st.optional and not st.done for i in self.SUGGEST.get(st.id, ())}
         self.suggested.show_tiles(self.app_tile(i, state) for i in self.ORDER if i in wanted and not win.deck.here(i))

@@ -222,6 +222,7 @@ class MainWindow(QMainWindow):
             self.top.show_nothing()
         else:
             self.top.show_tabs(self.tab)
+        self.toast.keep_clear(page in (self.progress, self.pick, self.done, self.updating))
         self.top.tabs.pills["mine"].set_count(len(self.waiting()))
         self.refresh_space()
 
@@ -884,7 +885,7 @@ class MainWindow(QMainWindow):
         grid_dirs = core.steam_grid_dirs()
         owned |= artwork.old_drawn_art(key, appid, grid_dirs)  # (generic art older Deckhand versions drew)
         written = artwork.write_steam_artwork(appid, key.title(), None, grid_dirs, app_art=key, replace=owned,
-                                             if_changed=if_changed)
+                                              if_changed=if_changed)
         files = {p: d for p, d in files.items() if p in owned}
         for f in written:
             digest = artwork.file_digest(f)
@@ -982,8 +983,8 @@ class MainWindow(QMainWindow):
     def steamgriddb_menu(self) -> None:
         key = self.sgdb_key()
         if key:
-            choice = Sheet.ask(self, "SteamGridDB art", "Deckhand uses library art from SteamGridDB for what it adds to "
-                               f"Steam (with the API key ending in …{key[-4:]}). Art you added yourself is never "
+            choice = Sheet.ask(self, "SteamGridDB art", "Deckhand uses library art from SteamGridDB for what it adds "
+                               f"to Steam (with the API key ending in …{key[-4:]}). Art you added yourself is never "
                                "replaced.", ("Get art for everything now", "Change the API key",
                                              "Stop using SteamGridDB", "Close"), primary=3)
             if choice == 0:
@@ -1392,7 +1393,8 @@ class MainWindow(QMainWindow):
             return
         yours = addons.shortcut_of_yours(a)
         shortcut = (" The Steam shortcut you added yourself stays: remove it in Steam if you like." if yours else
-                    " Its Steam shortcut goes too." if any(x.id == f"addon-{a.id}" for x in self.library.load()) else "")
+                    " Its Steam shortcut goes too." if any(x.id == f"addon-{a.id}" for x in self.library.load())
+                    else "")
         if Sheet.ask(self, f"Uninstall {a.name}?", f"Removes {a.name} from the Deck.{shortcut} {addons.keeps(a)}, in "
                      "case you install it again.", ("Uninstall", "Keep"), primary=1, danger=(0,)) != 0:
             return
@@ -1523,7 +1525,7 @@ class MainWindow(QMainWindow):
             danger.append(len(choices))
             n = len(older)
             choices.append((f"Delete older save backups ({n} {'file' if n == 1 else 'files'} · "
-                             f"{core.human_size(older_size)})", "backups", older))
+                            f"{core.human_size(older_size)})", "backups", older))
         choices.append(("Close", "", None))
         choice = Sheet.ask(self, "Free up space", "\n".join(lines), tuple(t for t, _k, _x in choices),
                            primary=len(choices) - 1, danger=tuple(danger))
@@ -1702,7 +1704,7 @@ class MainWindow(QMainWindow):
             versions.remember_newest(self.paths, {}, {"deckhand": "GitHub couldn't be reached"})
 
     def remove_left_shortcuts(self) -> None:
-        """Shortcuts left in Steam by uninstalls while it was open go now, if Steam is closed (core.PENDING_REMOVALS)."""
+        """Shortcuts that uninstalls left while Steam was open go now, if it's closed (core.PENDING_REMOVALS)."""
         if not core.pending_shortcut_removals(self.paths):
             return
         gone = core.remove_pending_shortcuts(self.paths)

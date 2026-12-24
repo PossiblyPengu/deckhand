@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QAbstractButton, QApplication
 except ImportError:  # pragma: no cover
     QApplication = None
 
@@ -1952,7 +1952,7 @@ class TestWindow(Env):
             (self.paths.prefixes / name / "pfx/big").write_bytes(b"x" * 1000)
         self.win.changed()
         home = self.win.home
-        self.assertEqual(sorted(home.unfinished.grid.tiles), ["leftover:cool-game", "leftover:kept-one"])
+        self.assertEqual(sorted(home.needed.grid.tiles), ["leftover:cool-game", "leftover:kept-one", "step:steam"])
         self.assertEqual(self.asked, [])  # (it's on Home and in My apps: no question when Deckhand opens)
         self.win.open_tab("mine")
         self.assertEqual(self.tile("leftover:cool-game").data.mark, "Unfinished")
@@ -1981,7 +1981,8 @@ class TestWindow(Env):
         job.close()  # Deckhand was closed on the pick screen
         self.win.changed()
         key = f"leftover:{pending.compat_dir.name}"
-        self.assertEqual(list(self.win.home.unfinished.grid.tiles), [key])
+        self.assertIn(key, self.win.home.needed.grid.tiles)
+        self.assertEqual(self.win.home.needed.title.text(), "Needs you")
         self.tile(key).click()
         self.pump()
         self.assertEqual(self.win.app.line.text(), "Unfinished install")
@@ -3141,7 +3142,7 @@ class TestWindow(Env):
         self.win.on_action("b")
         self.pump()
         self.assertEqual((self.tile("lutris").data.line, self.tile("lutris").data.progress),
-                         ("Downloading Lutris…  12 MB of 80 MB", 15))
+                         ("15%  ·  Downloading…", 15))
         self.win.go_home()
         self.assertEqual(self.win.top.right.text(), "Lutris…  15%")
         self.win.top.right.click()  # (tapped: its page)
@@ -3723,6 +3724,27 @@ class TestWindow(Env):
         self.assertEqual((n.title.text(), n.more.text(), n.badge.tone),
                          ("Couldn't reach Steam", "Close Steam and try again", "warning"))
         self.assertEqual(toast.text(), "Couldn't reach Steam — Close Steam and try again")
+
+    def test_a_notification_never_covers_a_pages_buttons(self):
+        toast = self.win.toast
+        self.win.go_home()
+        low = toast.show_message("Hello")
+        self.wait_for(lambda: low.y() + low.height() == toast.height() - toast.BOTTOM)
+        self.win.go(self.win.pick)  # (the notice that's still there moves up with it)
+        top = min(b.mapTo(self.win, b.rect().topLeft()).y() for b in self.win.pick.findChildren(QAbstractButton)
+                  if b.isVisible())
+        self.wait_for(lambda: low.y() + low.height() <= top)
+        self.win.go_home()
+        self.wait_for(lambda: low.y() + low.height() == toast.height() - toast.BOTTOM)
+
+    def test_a_tile_says_in_a_few_words_how_far_something_is(self):
+        from deckhand.pages.tab import brief
+        names = ("Heroic", "Heroic Games Launcher")
+        for text, pct, short in (
+                ("Downloading Heroic Games Launcher…  12 MB of 80 MB", 15, "15%  ·  Downloading…"),
+                ("Installing Google Chrome from Flathub…  40%", 40, "40%  ·  Installing Google Chrome…"),
+                ("Setting up Heroic…", -1, "Setting up…"), ("Adding to Steam…", -1, "Adding to Steam…")):
+            self.assertEqual(brief(text, pct, names), short)
 
     def test_a_notification_goes_away_by_itself(self):
         self.win.flash("Done", ms=50)

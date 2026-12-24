@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import re
 from pathlib import Path
 
 from PyQt6.QtGui import QImage
@@ -24,6 +25,14 @@ def program_picture(app: core.App | None) -> QImage | None:
         return _picture_at(app.icon, Path(app.icon).stat().st_mtime_ns) if app is not None and app.icon else None
     except OSError:
         return None
+
+
+def brief(text: str, pct: int, names: tuple[str, ...]) -> str:
+    """How far something is, short enough for a tile: "Downloading Lutris…  12 MB of 80 MB" → "15%  ·  Downloading…"."""
+    words = text.partition("  ")[0].replace(" from Flathub", "")
+    for name in sorted(names, key=len, reverse=True):
+        words = re.sub(rf" {re.escape(name)}(?=[ …]|$)", "", words)
+    return f"{pct}%  ·  {words}" if pct >= 0 else words
 
 
 class TabPage(Page):
@@ -99,7 +108,7 @@ class TabPage(Page):
             line = self.win.mine.about(app)
         job = self.win.jobs.get(app_id)
         if job is not None:
-            line, mark = job.text, ""
+            line, mark = brief(job.text, job.pct, (name, versions.name(app_id))), ""
         logo = app_picture(app_id)
         return TileData(app_id, name, line, logo if logo is not None else program_picture(app),
                         "disc" if app_id in deck.leftovers else "", mark, tone,

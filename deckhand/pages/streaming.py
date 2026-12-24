@@ -101,7 +101,7 @@ class StreamActions:
         if need:
             size = streaming.download_note(need)
             size = f" ({size}{', once: every cloud service shares it' if svc.is_web else ''})" if size else ""
-            first = f"Deckhand installs {streaming.app_name(need)} from Flathub first{size}, the same as Discover would."
+            first = f"Deckhand installs {streaming.app_name(need)} from Flathub first{size}, as Discover would."
         elif svc.is_web and not (svc.native and svc.native in deck.flatpaks):
             first = f"Opens in {streaming.app_name(streaming.uses(svc, deck.flatpaks))}, which is here already."
         else:
@@ -152,8 +152,8 @@ class StreamActions:
             again = Option("Look for a newer one" if main is None else "Get it now", "On GitHub",
                            self._update_better_xcloud)
             return View(info.name, "A free add-on for Xbox Cloud Gaming", "A sharper picture, stream stats, Xbox "
-                        "remote play and mouse & keyboard, in Chromium. Deckhand gets the newest one before Xbox Cloud Gaming "
-                        "starts. To turn it off, open Xbox Cloud Gaming.", version_facts(info), None, [again])
+                        "remote play and mouse & keyboard, in Chromium. Deckhand gets the newest one before Xbox Cloud "
+                        "Gaming starts. To turn it off, open Xbox Cloud Gaming.", version_facts(info), None, [again])
         names = [a.name for a in self.win.deck.users(app_id)]
         text = (f"{' and '.join(names) if len(names) < 3 else ', '.join(names)} open{'s' * (len(names) == 1)} in it, "
                 "with a sign-in of its own." if names else "Nothing in Deckhand uses it now.")

@@ -87,8 +87,8 @@ class StoreActions:
         if app is None:
             return View(s.name, s.blurb, sentences(
                 f"Deckhand downloads the official installer (from {s.site}): click through it as usual. If {s.name} "
-                "opens by itself at the end, close it or pick “Installer is done — continue”. Sign in the first time you "
-                "open it; you install and play its games from inside it.", s.note, ANTI_CHEAT),
+                "opens by itself at the end, close it or pick “Installer is done — continue”. Sign in the first time "
+                "you open it; you install and play its games from inside it.", s.note, ANTI_CHEAT),
                 [Fact("On this Deck", "Not yet", "muted"), Fact("Kind", "Windows app")],
                 Option("Install", "", lambda: self._install_store(s)))
         view = self.program_view(app)
