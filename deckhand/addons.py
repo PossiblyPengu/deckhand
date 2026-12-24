@@ -516,12 +516,19 @@ def remove_arcadia_tools(home: Path | None = None) -> None:
 def uninstall_arcadia(app: core.App | None, paths: core.Paths, roots=None, home: Path | None = None) -> bool:
     """Arcadia's AppImage, its setup tools, launcher and shortcut go; its settings (~/Arcadia) and your games stay.
     True if the shortcut was left for you to remove in Steam."""
-    left = core.uninstall(app, paths, roots=roots) if app is not None else False
-    for appimage in arcadia_apps(home):
-        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
-            f.unlink(missing_ok=True)
+    _remove_appimages(arcadia_apps(home))
     remove_arcadia_tools(home)
-    return left
+    return core.uninstall(app, paths, roots=roots) if app is not None else False
+
+
+def _remove_appimages(files: list[Path]) -> None:
+    """Delete an app's AppImage(s), each with the version kept from before its last update."""
+    for appimage in files:
+        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError as e:
+                raise core.InstallError(f"{f} couldn't be deleted ({e.strerror}).") from e
 
 
 def open_arcadia(home: Path | None = None) -> None:
@@ -677,13 +684,8 @@ def uninstall_nexus(app: core.App | None, paths: core.Paths, roots=None) -> bool
     """Deckhand's shortcut, launcher and menu entry go, and the AppImage in ~/Applications. A copy from the
     project's own installer is left to its own uninstall script. Games, saves and the runtime stay. True if the
     shortcut was left for you to remove in Steam."""
-    left = core.uninstall(app, paths, roots=roots) if app is not None else False
-    apps = Path.home() / "Applications"
-    for appimage in nexus_apps():
-        if appimage.parent == apps:
-            for f in (appimage, appimage.with_name(appimage.name + ".previous")):
-                f.unlink(missing_ok=True)
-    return left
+    _remove_appimages([f for f in nexus_apps() if f.parent == Path.home() / "Applications"])
+    return core.uninstall(app, paths, roots=roots) if app is not None else False
 
 
 def open_nexus(home: Path | None = None) -> None:
@@ -809,11 +811,8 @@ def uninstall_solstice(app: core.App | None, paths: core.Paths, roots=None, home
     """Deckhand's shortcut, launcher and menu entry go, and the AppImage in ~/Applications. Solstice's saved PCs,
     settings and presets stay, in case you install it again. True if the shortcut was left for you to remove in
     Steam."""
-    left = core.uninstall(app, paths, roots=roots) if app is not None else False
-    for appimage in solstice_apps(home):
-        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
-            f.unlink(missing_ok=True)
-    return left
+    _remove_appimages(solstice_apps(home))
+    return core.uninstall(app, paths, roots=roots) if app is not None else False
 
 
 def open_solstice(home: Path | None = None) -> None:
@@ -822,3 +821,38 @@ def open_solstice(home: Path | None = None) -> None:
         raise core.InstallError("Solstice isn't downloaded yet.")
     subprocess.Popen([str(app)], env=core.clean_env(), start_new_session=True, cwd=str(app.parent),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+# ── Uninstalling ─────────────────────────────────────────────────────────────
+
+
+def appimage(addon_: Addon) -> Path | None:
+    """The AppImage an add-on runs from, if it's one and it's here."""
+    find = {"arcadia": arcadia_app, "nexus": nexus_app, "solstice": solstice_app}.get(addon_.id)
+    return find() if find else None
+
+
+def shortcut_of_yours(addon_: Addon) -> bool:
+    """Is it in Steam through a shortcut you made yourself (which Deckhand leaves alone)?"""
+    find = {"arcadia": arcadia_shortcut_of_yours, "nexus": nexus_shortcut_of_yours,
+            "solstice": solstice_shortcut_of_yours}.get(addon_.id)
+    return bool(find and find())
+
+
+def keeps(addon_: Addon) -> str:
+    """What uninstalling it leaves on the Deck, as said before it's done."""
+    return {"arcadia": "Your games, saves and Arcadia's settings (in ~/Arcadia) stay",
+            "nexus": "Your games, saves, runtime and sign-in stay",
+            "solstice": "Your saved PCs, settings and presets (in ~/.config/Solstice) stay",
+            }.get(addon_.id, f"Its settings and sign-ins stay in ~/.var/app/{addon_.app}")
+
+
+def uninstall(addon_: Addon, paths: core.Paths) -> bool:
+    """Uninstall an add-on: the app first, then its Steam shortcut (so one that couldn't be uninstalled stays listed).
+    True if the shortcut was left for you to remove in Steam."""
+    app = next((a for a in core.Library(paths).load() if a.id == f"addon-{addon_.id}"), None)
+    if not addon_.app:
+        return {"arcadia": uninstall_arcadia, "nexus": uninstall_nexus,
+                "solstice": uninstall_solstice}[addon_.id](app, paths)
+    streaming.uninstall_app(addon_.app)
+    return core.uninstall(app, paths) if app is not None else False

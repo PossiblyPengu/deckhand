@@ -821,6 +821,51 @@ class TestInstallFlow(Env):
         self.assertFalse(Path(app.prefix).exists())
         self.assertFalse(core.in_steam(app, [self.steam]))
 
+    def test_uninstall_deletes_read_only_folders_and_never_follows_links(self):
+        job = self.job()
+        app = job.finish(job.run(), Path("/x/CoolGame.exe"))
+        game = Path(app.prefix) / "pfx/drive_c/locked/data"
+        game.mkdir(parents=True)
+        (game / "big.pak").write_bytes(b"x")
+        yours = self.home / "Documents"
+        yours.mkdir(parents=True, exist_ok=True)
+        (yours / "mine.txt").write_text("mine")
+        yours.chmod(0o500)
+        (game / "documents").symlink_to(yours)
+        game.chmod(0o000)
+        game.parent.chmod(0o500)
+        self.assertFalse(core.uninstall(app, self.paths, roots=[self.steam], running=False))
+        self.assertFalse(Path(app.prefix).exists())
+        self.assertEqual((yours / "mine.txt").read_text(), "mine")
+        mode = yours.stat().st_mode & 0o777
+        yours.chmod(0o700)
+        self.assertEqual(mode, 0o500)
+
+    def test_a_program_moved_elsewhere_with_a_link_is_deleted_there(self):
+        import shutil
+        job = self.job()
+        app = job.finish(job.run(), Path("/x/CoolGame.exe"))
+        card = self.tmp / "card/cool-game"
+        card.parent.mkdir()
+        shutil.move(app.prefix, card)
+        Path(app.prefix).symlink_to(card)
+        core.uninstall(app, self.paths, roots=[self.steam], running=False)
+        self.assertFalse(card.exists() or Path(app.prefix).is_symlink())
+        self.assertTrue(card.parent.exists())
+
+    def test_what_couldnt_be_deleted_is_said_and_stays_listed(self):
+        from unittest import mock
+        job = self.job()
+        app = job.finish(job.run(), Path("/x/CoolGame.exe"))
+        with mock.patch.object(core.shutil, "rmtree"), mock.patch.object(core.time, "sleep"):
+            with self.assertRaises(core.InstallError) as ctx:
+                core.uninstall(app, self.paths, roots=[self.steam], running=False)
+        self.assertIn(app.prefix, str(ctx.exception))
+        self.assertEqual([a.id for a in core.Library(self.paths).load()], [app.id])
+        self.assertTrue(core.in_steam(app, [self.steam]))
+        core.uninstall(app, self.paths, roots=[self.steam], running=False)  # (again, once nothing holds it)
+        self.assertFalse(Path(app.prefix).exists() or core.in_steam(app, [self.steam]))
+
     def test_orphan_prefixes_are_the_ones_no_program_uses(self):
         job = self.job()
         pending = job.run()

@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QProgressBar, QVBoxLay
 
 from .. import addons, artwork, core, proton, streaming, versions
 from ..widgets import Sheet, StatusLine
-from .common import (page_header, PAGE_MARGINS, Searchable, LEFT_IN_STEAM, STEAM_STATE, add_heading, ago, app_picture,
+from .common import (page_header, PAGE_MARGINS, Searchable, STEAM_STATE, add_heading, ago, app_picture,
                      facts, keep_row, logo_icon, on_choose, set_pill, set_versions, steam_fact, update_words)
 
 
@@ -101,9 +101,9 @@ class AddonActions:
         app = self.apps.get(a.id)
         in_steam = app is not None and self.steam.get(a.id) in ("in", "sent")
         actions = [(f"Open {a.name}", lambda: (streaming.open_app(a.app), self.win.flash(f"{a.name} is opening…"))),
-                   ("Remove from Steam", lambda: self.win.uninstall(app)) if in_steam else
+                   ("Remove from Steam", lambda: self.win.remove_from_steam(app)) if in_steam else
                    ("Add to Steam", lambda: self._set_up(a, True)),
-                   ("Uninstall", lambda: self._uninstall(a)),
+                   ("Uninstall", lambda: self.win.uninstall_addon(a)),
                    ("Close", None)]
         where = "It's in your Steam library." if in_steam else "It's in the Desktop Mode app menu."
         self._ask_app(a, f"From Flathub. {where}", actions, danger=(2,))
@@ -137,32 +137,6 @@ class AddonActions:
 
         self.win.run_worker(run, finished, self._failed(a.name), status=self.status.setText, kind="addon",
                             progress=self.show_progress)
-
-    def _uninstall(self, a: addons.Addon) -> None:
-        app = self.apps.get(a.id)
-        also = " and its Steam shortcut" if app is not None else ""
-        if Sheet.ask(self, f"Uninstall {a.name}?", f"Removes {a.name}{also}. Its settings stay in "
-                     f"~/.var/app/{a.app}, in case you install it again.", ("Uninstall", "Keep"), primary=1,
-                     danger=(0,)) != 0:
-            return
-        self.status.setText(f"Uninstalling {a.name}…")
-        self.show_progress(-1)
-
-        def run(_status) -> bool:
-            left = core.uninstall(app, self.win.paths) if app is not None else False
-            streaming.uninstall_app(a.app)
-            return left
-
-        def finished(left_in_steam: bool) -> None:
-            self.status.setText("")
-            self.show_progress(None)
-            self.installed = None
-            self.win.flash(f"{a.name} uninstalled")
-            self.refresh()
-            if left_in_steam:
-                Sheet.ask(self, f"{a.name} uninstalled", LEFT_IN_STEAM, ("Close",))
-
-        self.win.run_worker(run, finished, self._failed(a.name), status=self.status.setText, kind="addon")
 
     # ── GE-Proton ────────────────────────────────────────────────────
 
@@ -280,10 +254,10 @@ class AddonActions:
         actions = [("Open Arcadia", lambda: self._open_arcadia()),
                    (self._get_again(a), lambda: self._download_arcadia(a))]
         if in_steam:
-            actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
+            actions.append(("Remove from Steam", lambda: self.win.remove_from_steam(app)))
         elif not yours:
             actions.append(("Add to Steam", lambda: self._set_up_arcadia(a)))
-        actions += [("Uninstall", lambda: self._uninstall_arcadia(a, yours)), ("Close", None)]
+        actions += [("Uninstall", lambda: self.win.uninstall_addon(a)), ("Close", None)]
         where = "You added it to Steam yourself, so Deckhand leaves that shortcut alone." if yours and not in_steam else ""
         self._ask_app(a, where, actions, danger=(len(actions) - 2,))
 
@@ -329,24 +303,6 @@ class AddonActions:
         self.win.run_worker(lambda _s: addons.set_up_arcadia(self.win.paths), finished, self._failed("Arcadia"),
                             kind="addon")
 
-    def _uninstall_arcadia(self, a: addons.Addon, yours: bool = False) -> None:
-        shortcut = (" The Steam shortcut you added yourself stays: remove it in Steam if you like." if yours
-                    else " and its Steam shortcut")
-        what = f"Removes Arcadia.{shortcut}" if yours else f"Removes Arcadia{shortcut}."
-        if Sheet.ask(self, "Uninstall Arcadia?", f"{what} Your games, saves and Arcadia's settings (in ~/Arcadia) "
-                     "stay, in case you install it again.", ("Uninstall", "Keep"),
-                     primary=1, danger=(0,)) != 0:
-            return
-
-        def finished(left_in_steam: bool) -> None:
-            self.win.flash("Arcadia uninstalled")
-            self.refresh()
-            if left_in_steam:
-                Sheet.ask(self, "Arcadia uninstalled", LEFT_IN_STEAM, ("Close",))
-
-        self.win.run_worker(lambda _s: addons.uninstall_arcadia(self.apps.get(a.id), self.win.paths), finished,
-                            self._failed("Arcadia"), kind="addon")
-
     def _open_arcadia(self) -> None:
         try:
             addons.open_arcadia()
@@ -373,10 +329,10 @@ class AddonActions:
         actions = [("Open Nexus Launcher", lambda: self._open_nexus()),
                    (self._get_again(a), lambda: self._download_nexus(a))]
         if in_steam:
-            actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
+            actions.append(("Remove from Steam", lambda: self.win.remove_from_steam(app)))
         elif not yours:
             actions.append(("Add to Steam", lambda: self._set_up_nexus(a)))
-        actions += [("Uninstall", lambda: self._uninstall_nexus(a, yours)), ("Close", None)]
+        actions += [("Uninstall", lambda: self.win.uninstall_addon(a)), ("Close", None)]
         where = "It was in Steam already, so Deckhand leaves that shortcut alone." if yours and not in_steam else ""
         self._ask_app(a, where, actions, danger=(len(actions) - 2,))
 
@@ -424,23 +380,6 @@ class AddonActions:
         self.win.run_worker(lambda _s: addons.set_up_nexus(self.win.paths), finished,
                             self._failed("Nexus Launcher"), kind="addon")
 
-    def _uninstall_nexus(self, a: addons.Addon, yours: bool = False) -> None:
-        shortcut = ("" if yours else " and its Steam shortcut")
-        if Sheet.ask(self, "Uninstall Nexus Launcher?", f"Removes Nexus Launcher{shortcut} from Deckhand. Your games, "
-                     "saves, runtime and sign-in stay, in case you install it again. (A copy made by Nexus's own "
-                     "installer is removed with its uninstall script.)", ("Uninstall", "Keep"),
-                     primary=1, danger=(0,)) != 0:
-            return
-
-        def finished(left_in_steam: bool) -> None:
-            self.win.flash("Nexus Launcher uninstalled")
-            self.refresh()
-            if left_in_steam:
-                Sheet.ask(self, "Nexus Launcher uninstalled", LEFT_IN_STEAM, ("Close",))
-
-        self.win.run_worker(lambda _s: addons.uninstall_nexus(self.apps.get(a.id), self.win.paths), finished,
-                            self._failed("Nexus Launcher"), kind="addon")
-
     def _open_nexus(self) -> None:
         try:
             addons.open_nexus()
@@ -466,10 +405,10 @@ class AddonActions:
         actions = [("Open Solstice", lambda: self._open_solstice()),
                    (self._get_again(a), lambda: self._download_solstice(a))]
         if in_steam:
-            actions.append(("Remove from Steam", lambda: self.win.uninstall(app)))
+            actions.append(("Remove from Steam", lambda: self.win.remove_from_steam(app)))
         elif not yours:
             actions.append(("Add to Steam", lambda: self._set_up_solstice(a)))
-        actions += [("Uninstall", lambda: self._uninstall_solstice(a, yours)), ("Close", None)]
+        actions += [("Uninstall", lambda: self.win.uninstall_addon(a)), ("Close", None)]
         where = "You added it to Steam yourself, so Deckhand leaves that shortcut alone." if yours and not in_steam else ""
         self._ask_app(a, where, actions, danger=(len(actions) - 2,))
 
@@ -513,24 +452,6 @@ class AddonActions:
             self.refresh()
 
         self.win.run_worker(lambda _s: addons.set_up_solstice(self.win.paths), finished,
-                            self._failed("Solstice"), kind="addon")
-
-    def _uninstall_solstice(self, a: addons.Addon, yours: bool = False) -> None:
-        shortcut = (" The Steam shortcut you added yourself stays: remove it in Steam if you like." if yours
-                    else " and its Steam shortcut")
-        what = f"Removes Solstice.{shortcut}" if yours else f"Removes Solstice{shortcut}."
-        if Sheet.ask(self, "Uninstall Solstice?", f"{what} Your saved PCs, settings and presets (in ~/.config/Solstice) "
-                     "stay, in case you install it again.", ("Uninstall", "Keep"),
-                     primary=1, danger=(0,)) != 0:
-            return
-
-        def finished(left_in_steam: bool) -> None:
-            self.win.flash("Solstice uninstalled")
-            self.refresh()
-            if left_in_steam:
-                Sheet.ask(self, "Solstice uninstalled", LEFT_IN_STEAM, ("Close",))
-
-        self.win.run_worker(lambda _s: addons.uninstall_solstice(self.apps.get(a.id), self.win.paths), finished,
                             self._failed("Solstice"), kind="addon")
 
     def _open_solstice(self) -> None:

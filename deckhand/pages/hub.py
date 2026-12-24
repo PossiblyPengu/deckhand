@@ -274,6 +274,10 @@ class HubPage(Page):
         title, parts, tone = updates.standing(infos, bool(checked))
         self.status.show_state(title, parts, checked, tone)
 
+    def refresh_count(self) -> None:
+        count = self.win.installed_count()
+        self.cards["installed"].set_detail(f"{count} program{'s' * (count != 1)}" if count else "Nothing installed yet")
+
     def refresh(self) -> None:
         self.refresh_space()
         self.refresh_status()
@@ -282,8 +286,7 @@ class HubPage(Page):
         self.steamos.setVisible(bool(steamos))
         self.left = left = start.to_go(start.steps(self.win.paths, exe=start.self_exe()))
         self.cards["start"].set_detail(f"{left} step{'s' * (left != 1)} to go" if left else "All set up")
-        count = len(self.win.library.load())
-        self.cards["installed"].set_detail(f"{count} program{'s' * (count != 1)}" if count else "Nothing installed yet")
+        self.refresh_count()
         # Each card says when something it lists has an update waiting.
         for key in ("stores", "stream", "addons"):
             waiting = [f for f in self.win.addon_updates.values() if f.section == key]

@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -1640,12 +1641,12 @@ class Installer:
             self._log_directx(pfx)
             self._log("Cancelled.")
             self.close()
-            shutil.rmtree(compat, ignore_errors=True)
+            remove_tree(compat)
             raise
         except InstallError:
             self._log_directx(pfx)
             self.close()
-            shutil.rmtree(compat, ignore_errors=True)
+            remove_tree(compat)
             raise
         except BaseException:
             self.close()
@@ -1939,14 +1940,15 @@ def load_install_info(compat: Path) -> dict:
     return info if isinstance(info, dict) else {}
 
 
-def prefix_in_use(compat: Path) -> bool:
-    """Is anything still running in this prefix (e.g. an installer that outlived Deckhand)?"""
+def prefix_processes(compat: Path) -> list[int]:
+    """The processes that run in this prefix: a game, or an installer that outlived Deckhand."""
     keys = {f"WINEPREFIX={compat / 'pfx'}".encode(), f"STEAM_COMPAT_DATA_PATH={compat}".encode()}
     me = os.getpid()
     try:
         pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
     except OSError:
-        return False
+        return []
+    out = []
     for pid in pids:
         if pid == me:
             continue
@@ -1955,8 +1957,63 @@ def prefix_in_use(compat: Path) -> bool:
         except OSError:
             continue
         if any(kv in keys for kv in env.split(b"\0")):
+            out.append(pid)
+    return out
+
+
+def prefix_in_use(compat: Path) -> bool:
+    """Is anything still running in this prefix?"""
+    return bool(prefix_processes(compat))
+
+
+def stop_prefix(compat: Path, wait: float = 4.0) -> None:
+    """End everything that runs in this prefix: first asking, then (after `wait` seconds) for real. Files a program
+    still writes would come back right after they were deleted."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = prefix_processes(compat)
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass  # (it just ended by itself)
+        deadline = time.monotonic() + wait
+        while pids and time.monotonic() < deadline:
+            time.sleep(0.1)
+            pids = prefix_processes(compat)
+        if not pids:
+            return
+
+
+def remove_tree(path: Path) -> bool:
+    """Delete a folder with everything in it, also what is marked read-only (some installers do that: shutil.rmtree
+    alone leaves it behind without a word). Links are deleted, never followed. True if it's gone."""
+    if path.is_symlink():
+        path.unlink(missing_ok=True)
+        return not path.is_symlink()
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.3)
+            _make_writable(path)
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.lexists(path):
             return True
     return False
+
+
+def _make_writable(folder: Path) -> None:
+    """Let the owner change every folder in here (what it takes to delete what's inside them)."""
+    def allow(d: str) -> None:
+        try:
+            os.chmod(d, os.stat(d).st_mode | stat.S_IRWXU)
+        except OSError:
+            pass
+
+    allow(str(folder))
+    for parent, dirs, _files in os.walk(folder):  # (each folder is made readable before it's looked into)
+        for d in dirs:
+            full = os.path.join(parent, d)
+            if not os.path.islink(full):
+                allow(full)
 
 
 def resume_install(paths: Paths, compat: Path, roots: Iterable[Path] | None = None) -> PendingInstall | None:
@@ -2315,8 +2372,20 @@ def remove_shortcuts_for(launcher: str, appid: int, roots: Iterable[Path] | None
 
 def uninstall(app: App, paths: Paths, roots: Iterable[Path] | None = None, running: bool | None = None) -> bool:
     """Remove the program's files (prefix, plus its folder on D: if it was installed there),
-    its Steam shortcut, icon, artwork, launcher and log. Returns True if its Steam shortcut was
-    left for the user to remove in Steam (Steam is running, and would undo an edit)."""
+    its Steam shortcut, icon, artwork, launcher and log. If it's still running, it's ended first. Returns True if its
+    Steam shortcut was left for the user to remove in Steam (Steam is running, and would undo an edit). Raises
+    InstallError when files couldn't be deleted: then it stays listed, to try again."""
+    folders = safe_extra_dirs(app)
+    if app.prefix:
+        prefix = Path(app.prefix)
+        stop_prefix(prefix)
+        if prefix.is_symlink() and (prefix / "pfx").is_dir():  # (moved, to an SD card say, with a link left here)
+            folders.append(prefix.resolve())
+        folders.append(prefix)
+    stuck = [d for d in folders if not remove_tree(d)]
+    if stuck:
+        raise InstallError(f"Some of {app.name}'s files couldn't be deleted, so it stays listed here:\n\n"
+                           + "\n".join(map(str, stuck)) + "\n\nRestart the Deck, then uninstall it again.")
     left_in_steam = False
     if app.steam_appid or app.launcher:
         if running is None:
@@ -2328,10 +2397,6 @@ def uninstall(app: App, paths: Paths, roots: Iterable[Path] | None = None, runni
         else:
             remove_shortcuts_for(app.launcher, app.steam_appid, roots)
     remove_desktop_entry(app)
-    for d in safe_extra_dirs(app):
-        shutil.rmtree(d, ignore_errors=True)
-    if app.prefix:
-        shutil.rmtree(app.prefix, ignore_errors=True)
     files = [paths.logs / f"{app.id}.log", paths.logs / f"{app.id}-launch.log", *map(Path, app.artwork)]
     if not left_in_steam:
         files.append(Path(app.launcher))

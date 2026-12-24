@@ -4,4 +4,6 @@ Update all now covers the apps from Flathub as well (Heroic, Moonlight, Chrome a
 
 Start can be finished: only Deckhand in your Steam library and Proton count, and the rest is a list to pick from. Solstice counts as game streaming.
 
+Uninstall now uninstalls the app itself. From Installed, Discord, Solstice, Arcadia and others only lost their Steam shortcut. A running game is closed first, read-only folders are deleted too, apps with two versions or on an SD card go completely, and if something can't be removed Deckhand says so and keeps it listed. Installed also lists apps without a Steam shortcut.
+
 The menu is sorted into groups, a page no longer leaves an empty band under its list, and what couldn't be checked is never called up to date.

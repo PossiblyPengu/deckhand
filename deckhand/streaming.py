@@ -287,6 +287,12 @@ def used_by(app_id: str, apps: Iterable[core.App], installed: set[str]) -> list[
     return [a for a in apps if a.kind in ("stream", "store") and runs(a, installed) == app_id]
 
 
+def remove_word(app: core.App) -> str:
+    """What taking this entry away is called: a cloud service is only a page in a browser, the rest are apps."""
+    in_browser = app.kind == "stream" and runs(app, set(BROWSERS)) is not None
+    return "Remove" if in_browser else "Uninstall"
+
+
 def remember_ours(paths: core.Paths, apps: Iterable[core.App], installed: set[str], also: Iterable[str] = ()) -> set[str]:
     """The Flathub apps Deckhand put on this Deck (or that its entries run in): kept in its state, so each can be
     uninstalled from Deckhand later, once nothing uses it. Returns them all."""
@@ -298,11 +304,18 @@ def remember_ours(paths: core.Paths, apps: Iterable[core.App], installed: set[st
     return now
 
 
-def unused(paths: core.Paths, apps: Iterable[core.App], installed: set[str]) -> list[str]:
-    """Deckhand's Flathub apps that are still installed but that nothing in Deckhand runs any more."""
+def unlisted(paths: core.Paths, apps: Iterable[core.App], installed: set[str]) -> list[str]:
+    """The Flathub apps on the Deck that Deckhand can set up but has no entry for, to list them as installed too: a tool
+    without a Steam shortcut, or an app whose shortcut was removed. A browser counts only if Deckhand put it here (or
+    used it): another one is your own."""
+    from . import addons  # (addons imports this module)
+
     apps = list(apps)
     ours = remember_ours(paths, apps, installed)
-    return sorted((i for i in ours if i in installed and not used_by(i, apps, installed)), key=app_name)
+    entries = {a.id for a in apps}
+    tools = {a.app for a in addons.ADDONS if a.app and f"addon-{a.id}" not in entries}
+    known = {i for i in catalog() if i not in APP_NAMES or i in ours}
+    return sorted((i for i in (known | tools) & installed if not used_by(i, apps, installed)), key=app_name)
 
 
 def forget_ours(paths: core.Paths, app_id: str) -> None:
@@ -463,25 +476,47 @@ def update_app(app_id: str, progress: Callable[[int], None] = lambda pct: None,
     give_access(app_id)
 
 
+def _copies(exe: str, app_id: str) -> list[tuple[str, str]] | None:
+    """Every copy of a Flatpak app on the Deck: (the option that picks where it is, its ref). There can be more than
+    one: system-wide and for this user, a beta beside the stable one, or on an SD card (an installation of its own).
+    None when flatpak couldn't say."""
+    try:
+        r = subprocess.run([exe, "list", "--app", "--columns=application,ref,installation"], capture_output=True,
+                           text=True, errors="replace", timeout=30, env=core.clean_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    out = []
+    for line in r.stdout.splitlines():
+        app, ref, where = (*line.strip().split("\t"), "", "")[:3]
+        if app == app_id and ref:
+            other = re.fullmatch(r"system \((.+)\)", where)  # (what flatpak calls an installation with a name)
+            out.append(("--user" if where == "user" else f"--installation={other.group(1)}" if other else "--system",
+                        ref))
+    return out
+
+
 def uninstall_app(app_id: str) -> None:
-    """Uninstall a Flatpak app from wherever install_app put it: system-wide (like Discover), or for
-    this user."""
+    """Uninstall a Flatpak app: every copy of it, wherever it is. One that's gone already is fine."""
     exe = _flatpak()
     if not exe:
         raise core.InstallError("Flatpak isn't available on this system.")
-    env, errors, found = core.clean_env(), [], False
-    for scope in ("--system", "--user"):
-        info = subprocess.run([exe, "info", scope, app_id], env=env, capture_output=True, timeout=60)
-        if info.returncode != 0:
-            continue  # not installed there
-        found = True
-        proc = subprocess.run([exe, "uninstall", scope, "-y", "--noninteractive", app_id], env=env,
-                              capture_output=True, text=True, errors="replace", timeout=300)
+    env, errors = core.clean_env(), []
+    copies = _copies(exe, app_id)
+    for where, ref in copies or ():
+        try:
+            proc = subprocess.run([exe, "uninstall", where, "-y", "--noninteractive", f"app/{ref}"], env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                                  timeout=300)
+        except subprocess.TimeoutExpired:
+            errors.append("Flatpak didn't finish.")
+            continue
         if proc.returncode != 0:
             errors.append((proc.stdout + proc.stderr).strip()[-800:])
-    if errors or not found:
+    if copies is None or errors and _copies(exe, app_id) != []:  # (what counts is whether it's gone)
         raise core.InstallError(f"Couldn't uninstall {app_name(app_id)}. Remove it in Discover (Desktop Mode) "
-                                "instead.\n\n" + "\n".join(errors))
+                                "instead.\n\n" + "\n".join(errors or ["Flatpak didn't answer."]))
     # What Deckhand gave it (APP_ACCESS) goes too, when that's all there is (access you set yourself stays).
     granted = _granted(exe, app_id)
     if granted and granted <= set(APP_ACCESS.get(app_id, ())):

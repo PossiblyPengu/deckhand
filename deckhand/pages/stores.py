@@ -136,7 +136,7 @@ class StoresPage(AddonActions, Searchable):
 
     def _manage(self, s: stores.Store, app: core.App) -> None:
         """Its app is set up: uninstall it, or put it (back) into Steam."""
-        remove = "Uninstall" if s.is_windows else "Remove it"
+        remove = "Uninstall"
         state = self.steam.get(s.id, "out")
         text = f"{s.name} is in your Steam library." if state == "in" else \
             f"{s.name} was sent to Steam — look in your library under Non-Steam." if state == "sent" else \

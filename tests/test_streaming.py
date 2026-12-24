@@ -14,7 +14,12 @@ FAKE_FLATPAK = r'''#!/bin/bash
 echo "$@" >> "$FAKE_FLATPAK_LOG"
 db="$FAKE_FLATPAK_DB"
 case "$1" in
-  list) cat "$db" 2>/dev/null ;;
+  list) if [[ " $* " == *ref,installation* ]]; then  # each copy: its ref, and where it is (as install recorded it)
+          sort -u "$db" 2>/dev/null | while read -r a; do
+            s="$(grep -F -- " $a" "$db.scope" 2>/dev/null | cut -d' ' -f1)"
+            for w in ${s:---user}; do w="${w#--}"; case "$w" in installation=*) w="system (${w#*=})";; esac
+              printf '%s\t%s/x86_64/stable\t%s\n' "$a" "$a" "$w"; done; done
+        else cat "$db" 2>/dev/null; fi ;;
   remotes) [ -n "$FAKE_FLATPAK_NO_SYSTEM" ] || echo flathub ;;
   install) [ -n "$FAKE_FLATPAK_FAIL" ] && { echo "error: no network"; exit 1; }
            [ "$2" = --system ] && [ -n "$FAKE_FLATPAK_SYSTEM_DENIED" ] && { echo "error: Not authorized"; exit 1; }
@@ -32,9 +37,11 @@ case "$1" in
               for a in "$@"; do case "$a" in --filesystem=*) echo "${@: -1} ${a#--filesystem=}" >> "$db.overrides";; esac; done
               if [[ " $* " == *" --reset "* ]]; then grep -v "^${@: -1} " "$db.overrides" > "$db.ov.tmp" 2>/dev/null; mv "$db.ov.tmp" "$db.overrides"; fi
             fi ;;
-  uninstall) grep -qx "${@: -1}" "$db" 2>/dev/null || { echo "error: ${@: -1} not installed"; exit 1; }
-             grep -vx "${@: -1}" "$db" > "$db.tmp"; mv "$db.tmp" "$db"
-             grep -vxF -- "$2 ${@: -1}" "$db.scope" > "$db.tmp" 2>/dev/null; mv "$db.tmp" "$db.scope" 2>/dev/null || true ;;
+  uninstall) id="${@: -1}"; id="${id#app/}"; id="${id%%/*}"
+             [ -n "$FAKE_FLATPAK_STUCK" ] && { echo "error: Not authorized"; exit 1; }
+             grep -qx "$id" "$db" 2>/dev/null || { echo "error: $id not installed"; exit 1; }
+             grep -vxF -- "$2 $id" "$db.scope" > "$db.tmp" 2>/dev/null; mv "$db.tmp" "$db.scope" 2>/dev/null
+             grep -qF -- " $id" "$db.scope" 2>/dev/null || { grep -vx "$id" "$db" > "$db.tmp"; mv "$db.tmp" "$db"; } ;;
 esac
 exit 0
 '''
@@ -187,14 +194,22 @@ class TestStreaming(FlatpakEnv):
     def test_uninstall_removes_it_from_where_it_was_installed(self):
         streaming.install_app("com.google.Chrome")  # system-wide, like Discover
         streaming.uninstall_app("com.google.Chrome")
-        self.assertIn("uninstall --system -y --noninteractive com.google.Chrome", self.calls())
+        self.assertIn("uninstall --system -y --noninteractive app/com.google.Chrome/x86_64/stable", self.calls())
         self.assertNotIn("com.google.Chrome", streaming.installed_apps())
         os.environ["FAKE_FLATPAK_SYSTEM_DENIED"] = "1"
         streaming.install_app("com.moonlight_stream.Moonlight")  # fell back to the user
         streaming.uninstall_app("com.moonlight_stream.Moonlight")
-        self.assertIn("uninstall --user -y --noninteractive com.moonlight_stream.Moonlight", self.calls())
-        with self.assertRaises(core.InstallError):
-            streaming.uninstall_app("org.example.NotThere")
+        self.assertIn("uninstall --user -y --noninteractive app/com.moonlight_stream.Moonlight/x86_64/stable", self.calls())
+        streaming.uninstall_app("org.example.NotThere")  # (gone already, through Discover say: that's fine)
+
+    def test_uninstall_removes_every_copy_an_sd_cards_too(self):
+        app = "com.discordapp.Discord"
+        self.flatpak_db.write_text(f"{app}\n")
+        Path(f"{self.flatpak_db}.scope").write_text(f"--system {app}\n--user {app}\n--installation=sdcard {app}\n")
+        streaming.uninstall_app(app)
+        for where in ("--system", "--user", "--installation=sdcard"):
+            self.assertIn(f"uninstall {where} -y --noninteractive app/{app}/x86_64/stable", self.calls())
+        self.assertNotIn(app, streaming.installed_apps())
 
     def test_failed_install_explains_and_adds_nothing(self):
         os.environ["FAKE_FLATPAK_FAIL"] = "1"

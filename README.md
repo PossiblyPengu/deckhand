@@ -68,8 +68,8 @@ install and play its games from inside it:
 | **Heroic Games Launcher** (Epic Games, GOG, Amazon), **itch**, **Prism Launcher** (Minecraft: Java Edition) | Linux apps: installed from Flathub the way Discover does it (so Discover keeps them updated), then added to Steam with their own logo and artwork. Heroic can add each game you install to Steam too. |
 | **Battle.net**, **EA app**, **Ubisoft Connect**, **Epic Games Launcher**, **Amazon Games**, **Rockstar Games Launcher** | Windows apps: Deckhand downloads the store's official installer from its own site and installs it like any setup file — its own Windows setup (prefix), a Steam shortcut, and listed under Installed programs. If the store opens by itself when the installer finishes, close it (or pick **Installer is done — continue**). The downloaded installer is deleted afterwards. |
 
-Picking a Linux store again offers to remove it from Steam, or to uninstall the app too (from the whole Deck; its
-settings and sign-ins stay in `~/.var/app`). Uninstalling a Windows store also deletes the games installed inside it. Games whose anti-cheat blocks Linux won't
+Picking a Linux store again offers to uninstall it (from the whole Deck; its settings and sign-ins stay in
+`~/.var/app`), or only to remove it from Steam. Uninstalling a Windows store also deletes the games installed inside it. Games whose anti-cheat blocks Linux won't
 run, whichever store they come from. GOG's offline installers don't need a store at all: install them from **Install**
 like any setup file.
 
@@ -102,8 +102,8 @@ needs is installed from Flathub the way Discover does it (system-wide, no passwo
 SteamOS), so it shows up in Discover and Discover keeps it up to date. Sign in the first time you
 open it; leave with STEAM → Exit game. In Desktop Mode they open as a normal maximized window instead, with a
 close button. Press STEAM + X there for the on-screen keyboard (Deckhand starts Steam in the background if it
-isn't running, since the keyboard is Steam's). Picking a service again offers to remove it from Steam, or to
-uninstall its app or browser too, unless another service still uses that browser.
+isn't running, since the keyboard is Steam's). Picking a service again offers to uninstall
+its app (Moonlight, Chiaki…), or to remove a cloud service, with its browser if you say so and no other service uses it.
 
 ## Sister app: Arcadia
 
@@ -202,16 +202,22 @@ entries a search shows, with “…” until the sizes are counted). Pick one to
 - **Delete installer (size):** when the setup file it was installed from is still on the Deck (and any `.bin` parts
   beside it), delete it after confirming — the program stays installed, and Deckhand says how much room it freed.
 - **Uninstall:** deletes its Windows folder (including saves kept inside it, so it offers to back them up first), its
-  folder on D: if it was installed there, and its Steam shortcut, icon and artwork. While Steam is running (always, in Game Mode)
-Deckhand leaves Steam's list alone and tells you to remove the shortcut in Steam (⚙ → Manage → Remove non-Steam
-game). A program that isn't in Steam (you removed it, or Steam dropped it) shows "Not in Steam" and offers **Add to
-Steam** — or uninstall to free the space.
+  folder on D: if it was installed there, and its Steam shortcut, icon and artwork. If it's running, it's closed first.
+  Files that can't be deleted are named, and the program stays listed to try again. While Steam is running (always, in
+  Game Mode) the shortcut stays until Steam is next closed: Deckhand removes it then, by itself, or remove it in Steam
+  (⚙ → Manage → Remove non-Steam game).
 - **Pin to top** / **Unpin:** a pinned program stays first, A to Z, in every order and while a search filters,
   with a pin marker on its row; the rest follow the chosen order, and the pins are remembered between visits.
   Uninstalling a pinned program forgets its pin.
 
-Everything Deckhand installs can be uninstalled from Deckhand. A browser or app it installed from Flathub that nothing
-uses any more (the services and stores that used it were removed) is listed here as **Not used**, to uninstall it.
+A program that isn't in Steam (you removed it, or Steam dropped it) shows "Not in Steam" and offers **Add to
+Steam** — or uninstall to free the space.
+
+Everything Deckhand installs can be uninstalled from Deckhand, and **Uninstall** always means the app itself, not only
+its Steam shortcut: every copy of a Flathub app (system-wide, for you, on an SD card, a beta), or the AppImage of
+Arcadia, Nexus Launcher and Solstice. If that fails, its Steam shortcut stays and Deckhand says why. Apps without a
+shortcut (Desktop Mode tools, or one you removed from Steam) are listed here too. A browser Deckhand installed that no
+service uses any more is listed as **Not used**; one you installed yourself isn't listed.
 GE-Proton is uninstalled from **Tools → GE-Proton**. **☰ Menu → Uninstall Deckhand** removes Deckhand itself (the
 app, its menu entry, its update check and its Steam shortcut); what you installed with it stays and keeps working from
 Steam, so uninstall those first if they should go too.

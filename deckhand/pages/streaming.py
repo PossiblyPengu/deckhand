@@ -168,33 +168,34 @@ class StreamingPage(Searchable):
         state = self.steam.get(app.id, "out") if app else "out"
         installed = self.installed or set()
         xbox = svc.id == "xbox-cloud"
+        remove = streaming.remove_word(app) if app else ""
         if app is not None and state in ("in", "sent"):
             where = "is in your Steam library" if state == "in" else "was sent to Steam"
             text = f"{svc.name} {where}. Play it from there."
             if not xbox:
-                buttons = ((update_words(info),) if update else ()) + ("Remove it", "Close")
+                buttons = ((update_words(info),) if update else ()) + (remove, "Close")
                 choice = Sheet.ask(self, svc.name, text, buttons, primary=0 if update else 1,
-                                   danger=(buttons.index("Remove it"),), **self._look(svc, state))
+                                   danger=(buttons.index(remove),), **self._look(svc, state))
                 if update and choice == 0:
                     self.win.start_updates([svc.id])
-                elif choice == buttons.index("Remove it"):
+                elif choice == buttons.index(remove):
                     self.win.uninstall(app)
                 return
             bx = streaming.BETTER_XCLOUD in app.options
             toggle = "Turn Better xCloud off" if bx else "Turn Better xCloud on"
-            buttons = [toggle, *(["Update Better xCloud now"] if bx else []), "Remove it", "Close"]
+            buttons = [toggle, *(["Update Better xCloud now"] if bx else []), remove, "Close"]
             note = betterxcloud.summary(streaming.better_xcloud_dir()) if bx else ""
             choice = Sheet.ask(self, svc.name,
                                text + "\n\n" + self._bx_note(svc, installed, not bx)
                                + (f"\n\nBetter xCloud: {note}." if note else ""),
-                               tuple(buttons), primary=len(buttons) - 1, danger=(buttons.index("Remove it"),),
+                               tuple(buttons), primary=len(buttons) - 1, danger=(buttons.index(remove),),
                                **self._look(svc, state))
             picked = buttons[choice] if 0 <= choice < len(buttons) else ""
             if picked == toggle:
                 self.win.set_up_stream(svc, better_xcloud=not bx)
             elif picked == "Update Better xCloud now":
                 self._update_better_xcloud()
-            elif picked == "Remove it":
+            elif picked == remove:
                 self.win.uninstall(app)
             return
         outside = self.outside.get(svc.id) if app is None else None

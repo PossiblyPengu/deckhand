@@ -2196,6 +2196,9 @@ class TestWindow(Env):
         self.wait_for(lambda: page.installed is not None)
         return page
 
+    def _keys(self, page):
+        return [page.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(page.list.count())]
+
     def _row(self, page, svc_id):
         return next(i for i in range(page.list.count()) if page.list.item(i).data(Qt.ItemDataRole.UserRole) == svc_id)
 
@@ -2247,9 +2250,9 @@ class TestWindow(Env):
         self.assertIn("com.heroicgameslauncher.hgl", db.read_text())
         self.win.show_stores()
         page = self.win.stores
-        self.answers = [0, 1]  # (the store's sheet) Uninstall; Uninstall (the app too)
+        self.answers = [0, 0]  # (the store's sheet) Uninstall; Uninstall
         page._activate(self.item(page, "heroic"))
-        self.assertEqual(self.asked[-1], "Remove Heroic Games Launcher?")
+        self.assertEqual(self.asked[-1], "Uninstall Heroic Games Launcher?")
         self.wait_for(lambda: "com.heroicgameslauncher.hgl" not in db.read_text())
         self.wait_for(lambda: core.Library(self.paths).load() == [])
         self.wait_for(lambda: not self.win.workers)  # (the job is over: it forgets the app last)
@@ -2262,7 +2265,7 @@ class TestWindow(Env):
         stores.set_up(stores.store("heroic"), self.paths, roots=[self.steam])
         self.win.show_stores()
         page = self.win.stores
-        self.answers = [0, 0]  # Uninstall; Remove from Steam
+        self.answers = [0, 1]  # Uninstall; Only remove from Steam
         page._activate(self.item(page, "heroic"))
         self.wait_for(lambda: core.Library(self.paths).load() == [])
         self.assertIn("com.heroicgameslauncher.hgl", db.read_text())
@@ -2274,6 +2277,101 @@ class TestWindow(Env):
         page._activate(self.item(page, "heroic"))
         self.assertEqual(self.asked[-2:], ["Heroic Games Launcher", "Uninstall Heroic Games Launcher?"])
         self.wait_for(lambda: "com.heroicgameslauncher.hgl" not in db.read_text())
+
+    def test_uninstalling_from_installed_programs_uninstalls_the_app_itself(self):
+        """Not only its Steam shortcut: Discord (Flathub), Solstice (an AppImage) and Moonlight (a streaming app)."""
+        from deckhand import addons, streaming
+        db = self._fake_flatpak()
+        streaming.set_up(addons.addon("discord").service, self.paths, roots=[self.steam], kind="addon")
+        streaming.set_up(streaming.service("moonlight"), self.paths, roots=[self.steam])
+        apps = self.home / "Applications"
+        apps.mkdir(exist_ok=True)
+        for name in ("Solstice.AppImage", "Solstice.AppImage.previous"):
+            (apps / name).write_bytes(b"solstice")
+        addons.set_up_solstice(self.paths, roots=[self.steam])
+        self.win.show_installed()
+        page = self.win.installed
+        for key, name in (("addon-discord", "Discord"), ("addon-solstice", "Solstice"), ("stream-moonlight", "Moonlight")):
+            self.answers = [0, 0]  # Uninstall; Uninstall (confirm)
+            page._activate(self.item(page, key))
+            self.assertEqual(self.asked[-2:], [name, f"Uninstall {name}?"])
+            self.wait_for(lambda: not self.win.workers)
+            self.assertNotIn(key, self._keys(page))
+        self.assertEqual(db.read_text(), "")
+        self.assertEqual(list(apps.iterdir()), [])
+        self.assertEqual((core.Library(self.paths).load(), core.steam_shortcuts([self.steam])), ([], []))
+        self.assertEqual(page.list.count(), 0)
+
+    def test_an_app_without_a_steam_shortcut_is_listed_and_can_be_uninstalled(self):
+        """A Desktop Mode tool, an app taken out of Steam and an AppImage: installed, so they're under Installed."""
+        from deckhand import addons, streaming
+        from deckhand.widgets import PILL_ROLE
+        db = self._fake_flatpak(["com.github.tchx84.Flatseal", "com.heroicgameslauncher.hgl", "org.mozilla.firefox"])
+        app = streaming.set_up(addons.addon("discord").service, self.paths, roots=[self.steam], kind="addon")
+        apps = self.home / "Applications"
+        apps.mkdir(exist_ok=True)
+        (apps / addons.ARCADIA_APPIMAGE).write_bytes(b"arcadia")
+        self.answers = [0]  # Remove from Steam
+        self.win.remove_from_steam(app)
+        self.assertEqual(self.asked[-1], "Remove Discord from Steam?")
+        self.wait_for(lambda: not self.win.workers)
+        self.assertIn("com.discordapp.Discord", db.read_text())
+        self.win.show_installed()
+        page = self.win.installed
+        names = [page.list.item(i).text().splitlines()[0] for i in range(page.list.count())]
+        self.assertEqual(sorted(names), ["Arcadia", "Discord", "Flatseal", "Heroic Games Launcher"])
+        self.assertEqual(self.item(page, "flatpak:com.discordapp.Discord").data(PILL_ROLE), "Not in Steam")
+        self.wait_for(lambda: not self.win.workers)
+        self.win.go_hub()
+        self.assertEqual(self.win.hub.cards["installed"].detail, "4 programs")  # (the home screen agrees)
+        self.win.show_installed()
+        for key in ("flatpak:com.discordapp.Discord", "flatpak:com.github.tchx84.Flatseal",
+                    "flatpak:com.heroicgameslauncher.hgl", "addon:arcadia"):
+            self.answers = [0]  # Uninstall
+            page._activate(self.item(page, key))
+            self.wait_for(lambda: not self.win.workers)
+            self.assertNotIn(key, self._keys(page))
+        self.assertEqual(db.read_text().split(), ["org.mozilla.firefox"])  # (not one of Deckhand's: left alone)
+        self.assertEqual(list(apps.iterdir()), [])
+
+    def test_an_app_that_couldnt_be_uninstalled_keeps_its_shortcut_and_says_so(self):
+        from deckhand import addons, stores, streaming
+        db = self._fake_flatpak()
+        streaming.set_up(addons.addon("discord").service, self.paths, roots=[self.steam], kind="addon")
+        stores.set_up(stores.store("heroic"), self.paths, roots=[self.steam])
+        os.environ["FAKE_FLATPAK_STUCK"] = "1"
+        self.win.show_installed()
+        page = self.win.installed
+        for key, name in (("addon-discord", "Discord"), ("store-heroic", "Heroic Games Launcher")):
+            self.answers = [0, 0]  # Uninstall; Uninstall (confirm)
+            page._activate(self.item(page, key))
+            self.wait_for(lambda: not self.win.workers)
+            self.assertEqual(self.asked[-1], f"Couldn't uninstall {name}")
+            self.assertIn(key, self._keys(page))
+        self.assertEqual(len(core.steam_shortcuts([self.steam])), 2)
+        self.assertEqual(len(db.read_text().split()), 2)
+
+    def test_a_running_program_is_closed_before_it_is_uninstalled(self):
+        import subprocess
+        self.win.start_install(self.add_installer("Cool Game Setup.exe", 10))
+        self.wait_for(lambda: self.win.stack.currentWidget() is self.win.done)
+        app = core.Library(self.paths).load()[0]
+        game = Path(app.prefix) / "pfx/drive_c/game"
+        busy = subprocess.Popen(["bash", "-c", f"while true; do mkdir -p '{game}'; date > '{game}/log'; sleep .02; done"],
+                                env={**os.environ, "WINEPREFIX": f"{app.prefix}/pfx"}, start_new_session=True)
+        self.addCleanup(busy.wait)
+        self.addCleanup(busy.kill)
+        self.wait_for(lambda: core.prefix_in_use(Path(app.prefix)))
+        said = []
+        from deckhand.widgets import Sheet
+        Sheet.ask = staticmethod(lambda parent, title, text="", b=(), **k: (said.append((title, text)), 0)[1])
+        self.win.uninstall(app)
+        self.assertIn("Cool Game is running: it's closed first.", said[0][1])
+        self.wait_for(lambda: not self.win.workers)
+        self.pump(10)
+        self.assertIsNotNone(busy.poll())
+        self.assertFalse(Path(app.prefix).exists())
+        self.assertEqual(core.Library(self.paths).load(), [])
 
     def test_a_streaming_apps_own_app_can_be_uninstalled(self):
         db = self._fake_flatpak(["com.moonlight_stream.Moonlight"])
@@ -3166,9 +3264,9 @@ class TestWindow(Env):
         self.win.go_home()
         self.assertTrue(self.win.home.manage_btn.isVisible())
         self.win.show_stores()
-        self.answers = [0, 0]  # Remove it; Remove (confirm)
+        self.answers = [0, 0]  # Uninstall; Uninstall (confirm)
         page._activate(self.item(page, "heroic"))
-        self.assertEqual(self.asked[-1], "Remove Heroic Games Launcher?")
+        self.assertEqual(self.asked[-1], "Uninstall Heroic Games Launcher?")
         self.wait_for(lambda: core.Library(self.paths).load() == [])
         self.assertEqual(core.steam_shortcuts([self.steam]), [])
         self.wait_for(lambda: "Not added yet" in self.item(page, "heroic").text())
@@ -4420,8 +4518,8 @@ class TestWindow(Env):
         self.assertEqual(self.opened, ["nexus"])
         # Removed from Steam, it offers Add to Steam again; then Uninstall.
         app = next(a for a in core.Library(self.paths).load() if a.id == "addon-nexus")
-        self.answers = [0]  # Remove
-        self.win.uninstall(app)
+        self.answers = [0]  # Remove from Steam
+        self.win.remove_from_steam(app)
         self.wait_for(lambda: not self.win.workers)
         self.page.refresh()
         offered = []
@@ -4450,8 +4548,8 @@ class TestWindow(Env):
         self.assertEqual(self.opened, ["solstice"])
         # Removed from Steam, it offers Add to Steam again; then Uninstall.
         app = next(a for a in core.Library(self.paths).load() if a.id == "addon-solstice")
-        self.answers = [0]  # Remove
-        self.win.uninstall(app)
+        self.answers = [0]  # Remove from Steam
+        self.win.remove_from_steam(app)
         self.wait_for(lambda: not self.win.workers)
         self.page.refresh()
         offered = []

@@ -96,7 +96,9 @@ def remove(name: str, roots: Iterable[Path] | None = None) -> bool:
             if p.is_symlink():
                 p.unlink()
             else:
-                shutil.rmtree(p)
+                if not core.remove_tree(p):
+                    raise core.InstallError(f"{p.name} couldn't be deleted ({p}). Close the games that use it, then "
+                                            "try again.")
             gone = True
     return gone
 

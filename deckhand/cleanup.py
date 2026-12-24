@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -130,7 +129,7 @@ def delete(items: Iterable[Leftover]) -> int:
     freed = 0
     for item in items:
         if item.path.is_dir():
-            shutil.rmtree(item.path, ignore_errors=True)
+            core.remove_tree(item.path)
         else:
             item.path.unlink(missing_ok=True)
         if not item.path.exists():

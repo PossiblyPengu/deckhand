@@ -588,7 +588,7 @@ class MainWindow(QMainWindow):
         if self.pending:
             if self.job:
                 self.job.close()
-            shutil.rmtree(self.pending.compat_dir, ignore_errors=True)
+            core.remove_tree(self.pending.compat_dir)
             self.drop_download(self.pending.installer)
             self.pending = None
         self.go_home()
@@ -1010,9 +1010,7 @@ class MainWindow(QMainWindow):
                                "install that got far enough can still be finished.",
                                ("Delete all", "Keep", "Look at them"), primary=2, danger=(0,))
             if choice == 0:
-                for d, _n in left:
-                    shutil.rmtree(d, ignore_errors=True)
-                self.flash(f"Freed {core.human_size(total)}")
+                self.flash(f"Freed {core.human_size(sum(n for d, n in left if core.remove_tree(d)))}")
                 self.refresh_space()
             elif choice == 1:
                 self.paths.remember(kept_leftovers=sorted(kept | {d.name for d, _n in left}))
@@ -1038,8 +1036,9 @@ class MainWindow(QMainWindow):
                            f"was added to Steam. Finish setting it up, or delete it{freed}.",
                            ("Finish setup", "Delete", "Cancel"), primary=0, danger=(1,))
         if choice == 1:
-            shutil.rmtree(compat, ignore_errors=True)
-            self.flash(f"Deleted — freed {core.human_size(size)}" if size else "Deleted")
+            gone = core.remove_tree(compat)
+            self.flash("Some of it couldn't be deleted: restart the Deck, then try again" if not gone else
+                       f"Deleted — freed {core.human_size(size)}" if size else "Deleted")
             self.refresh_space()
             self.installed.enter()
         elif choice == 0:
@@ -1047,7 +1046,7 @@ class MainWindow(QMainWindow):
             if pending is None:
                 if Sheet.ask(self, name, "No program was installed in it. Delete it?", ("Delete", "Keep"),
                              danger=(0,)) == 0:
-                    shutil.rmtree(compat, ignore_errors=True)
+                    core.remove_tree(compat)
                     self.refresh_space()
                     self.installed.enter()
                 return
@@ -1199,6 +1198,14 @@ class MainWindow(QMainWindow):
 
     # ── uninstalling ─────────────────────────────────────────────────────
 
+    def installed_count(self) -> int:
+        """How many programs and apps Installed programs lists, from what was last read about the apps on the Deck."""
+        apps = self.library.load()
+        here = {t.app for t in map(versions.tracked, self.have) if t is not None and t.app}
+        entries = {a.id for a in apps}
+        return (len(apps) + len(streaming.unlisted(self.paths, apps, here))
+                + sum(f"addon-{a.id}" not in entries and addons.appimage(a) is not None for a in addons.ADDONS))
+
     def show_installed(self) -> None:
         if self.thread is not None:
             self.flash("Finish the install first")
@@ -1206,66 +1213,26 @@ class MainWindow(QMainWindow):
         self.go(self.installed)
 
     def uninstall(self, app: core.App, size: int | None = None) -> None:
-        if app.kind in ("stream", "store", "addon"):
-            # The Flathub app it runs in can go too, when nothing else of Deckhand's runs in it.
-            flatpak, others = None, []
-            if app.kind in ("stream", "store"):
-                have = streaming.installed_apps()
-                apps = self.library.load()
-                streaming.remember_ours(self.paths, apps, have)
-                flatpak = streaming.runs(app, have)
-                others = [a for a in streaming.used_by(flatpak, apps, have) if a.id != app.id] if flatpak else []
-            what = streaming.app_name(flatpak) if flatpak else ""
-            if flatpak and not others:
-                keeps = ("the games you installed with it stay in its folders" if app.kind == "store" else
-                         "its settings and sign-ins stay")
-                text = (f"Remove from Steam: removes its Steam shortcut and artwork; {what} stays installed.\n\n"
-                        f"Uninstall: also removes {what} from the whole Deck (Discover can install it again; "
-                        f"{keeps} in ~/.var/app/{flatpak}).")
-                buttons = ("Remove from Steam", "Uninstall", "Keep")
-            else:
-                stays = (f"{what} stays installed: {', '.join(a.name for a in others)} uses it too." if others else
-                         {"stream": "The browser or app it uses stays installed.",
-                          "store": f"{app.name} itself stays installed, and so do the games you installed with it.",
-                          "addon": f"{app.name} itself stays installed."}[app.kind])
-                text, buttons = f"Removes its Steam shortcut and artwork. {stays}", ("Remove", "Keep")
-            choice = Sheet.ask(self, f"Remove {app.name}?", text, buttons, primary=len(buttons) - 1,
-                               danger=tuple(range(len(buttons) - 1)))
-            if choice not in range(len(buttons) - 1):
-                return
-            drop = flatpak if choice == 1 else None
-
-            def remove(_s) -> bool:
-                left = core.uninstall(app, self.paths)
-                if drop:
-                    streaming.uninstall_app(drop)
-                    streaming.forget_ours(self.paths, drop)
-                return left
-
-            def removed(left_in_steam: bool) -> None:
-                self.flash(f"{app.name} removed" + (f" and {what} uninstalled" if drop else ""))
-                if drop:
-                    self.streaming.installed = self.stores.installed = None
-                if self.stack.currentWidget() in (self.streaming, self.stores, self.addons, self.installed):
-                    self.stack.currentWidget().refresh()
-                if left_in_steam:
-                    Sheet.ask(self, f"{app.name} removed", LEFT_IN_STEAM,
-                              ("Close",))
-
-            self.run_worker(remove, removed, lambda m: Sheet.ask(self, "Couldn't remove", m, ("Close",)),
-                            kind="uninstall")
+        addon = addons.addon(app.id.removeprefix("addon-")) if app.kind == "addon" else None
+        if addon is not None:
+            self.uninstall_addon(addon)
+            return
+        if app.kind != "program":
+            self.uninstall_linux_app(app)
             return
         extra = core.safe_extra_dirs(app)
         parts = ["the program and anything saved inside its Windows folder (many games keep their saves "
                  "there)"]
         parts += [f"its folder {breakable(d)}" for d in extra]
+        in_use = bool(app.prefix) and core.prefix_in_use(Path(app.prefix))
         running = core.steam_is_running()
         if app.steam_appid and running:
             parts.append("its Steam artwork (Steam is open, so you'll remove the shortcut itself in Steam)")
         else:
             parts.append("its Steam shortcut and artwork" if app.steam_appid else "its shortcut")
         freed = f"This frees {core.human_size(size)}.\n\n" if size else ""
-        text = freed + "Deletes " + "; ".join(parts) + "."
+        text = (f"{app.name} is running: it's closed first.\n\n" if in_use else "") + freed
+        text += "Deletes " + "; ".join(parts) + "."
         has_saves = saves.has_saves(app)
         buttons = ("Uninstall", "Back up saves, then uninstall", "Keep") if has_saves else ("Uninstall", "Keep")
         choice = Sheet.ask(self, f"Uninstall {app.name}?", text, buttons, primary=len(buttons) - 1, danger=(0,))
@@ -1303,46 +1270,136 @@ class MainWindow(QMainWindow):
 
         def failed(message: str) -> None:
             self.toast.dismiss(busy)
+            self.installed.sizes.pop(app.id, None)  # (some of it may be gone: counted again)
             if self.stack.currentWidget() is self.installed:
-                self.installed.refresh_saves(app.id)
+                self.installed.refresh()
             Sheet.ask(self, "Couldn't uninstall", message, ("Close",))
 
         self.run_worker(run, finished, failed, kind="uninstall")
 
-    def uninstall_flatpak(self, flatpak: str) -> None:
-        """Uninstall a Flathub app Deckhand installed for a store or streaming service (and the Deckhand entries
-        that run in it, which can't work without it)."""
-        what = streaming.app_name(flatpak)
+    def _uninstall_in_background(self, name: str, work: Callable[[], bool], said: str = "", kind: str = "uninstall",
+                                 after: Callable[[], None] = lambda: None) -> None:
+        """Uninstall a Linux app (`work` says whether its shortcut was left in Steam), then list what's there again."""
+        busy = self.flash(f"Uninstalling {name}…", ms=60_000)
+
+        def list_again() -> None:
+            self.streaming.installed = self.stores.installed = self.addons.installed = None  # (read again)
+            if self.stack.currentWidget() in (self.streaming, self.stores, self.addons, self.installed):
+                self.stack.currentWidget().refresh()
+
+        def finished(left_in_steam: bool) -> None:
+            self.toast.dismiss(busy)
+            self.flash(said or f"{name} uninstalled")
+            self.refresh_space()
+            list_again()
+            if left_in_steam:
+                Sheet.ask(self, said or f"{name} uninstalled", LEFT_IN_STEAM, ("Close",))
+            after()
+
+        def failed(message: str) -> None:
+            self.toast.dismiss(busy)
+            list_again()
+            Sheet.ask(self, f"Couldn't uninstall {name}", message, ("Close",))
+
+        self.run_worker(lambda _s: work(), finished, failed, kind=kind)
+
+    def remove_from_steam(self, app: core.App) -> None:
+        """Take only the Steam shortcut of a Linux app away."""
+        if self.busy_with("uninstall"):
+            return
+        if Sheet.ask(self, f"Remove {app.name} from Steam?", f"Its Steam shortcut and artwork go. {app.name} stays "
+                     "installed.", ("Remove from Steam", "Keep"), primary=1, danger=(0,)) == 0:
+            self._uninstall_in_background(app.name, lambda: core.uninstall(app, self.paths),
+                                          f"{app.name} removed from Steam")
+
+    def uninstall_linux_app(self, app: core.App) -> None:
+        """A store or streaming service: uninstall its app, or only remove it from Steam. A cloud service is a page in
+        a browser: the browser goes only when that's asked for."""
         have = streaming.installed_apps()
-        users = streaming.used_by(flatpak, self.library.load(), have)
-        also = (f" {', '.join(a.name for a in users)} stop{'s' if len(users) == 1 else ''} working without it, so "
+        apps = self.library.load()
+        streaming.remember_ours(self.paths, apps, have)
+        flatpak = streaming.runs(app, have)
+        others = [a for a in streaming.used_by(flatpak, apps, have) if a.id != app.id] if flatpak else []
+        what = streaming.app_name(flatpak) if flatpak else ""
+        only_steam = (lambda: core.uninstall(app, self.paths), f"{app.name} removed")
+        if not flatpak or others:
+            if others:
+                stays = f"{what} stays installed: {', '.join(a.name for a in others)} uses it too."
+            else:
+                svc = streaming.service(app.id.removeprefix("stream-")) if app.kind == "stream" else None
+                store = stores.store(app.id.removeprefix("store-")) if app.kind == "store" else None
+                own = streaming.local_copy(svc or store.service) if svc or store else None
+                stays = (f"{app.name} itself didn't come from Flathub, so Deckhand can't uninstall it: delete "
+                         f"{breakable(own)} yourself." if own else "What it ran in isn't on the Deck any more."
+                         if have else "Flatpak didn't say what is installed, so its app stays if it's here.")
+            if Sheet.ask(self, f"Remove {app.name}?", f"Removes its Steam shortcut and artwork. {stays}",
+                         ("Remove", "Keep"), primary=1, danger=(0,)) == 0:
+                self._uninstall_in_background(app.name, *only_steam)
+            return
+
+        def both() -> bool:  # (the app first: if that fails, its shortcut is still there and works)
+            streaming.uninstall_app(flatpak)
+            streaming.forget_ours(self.paths, flatpak)
+            return core.uninstall(app, self.paths)
+
+        if flatpak in streaming.BROWSERS:
+            choice = Sheet.ask(self, f"Remove {app.name}?", f"It opens in {what}, which nothing else in Deckhand uses. "
+                               f"Remove only {app.name}, or uninstall {what} from the Deck too (keep it if you browse "
+                               f"with it yourself).", ("Remove", "Remove both", "Keep"), primary=2, danger=(0, 1))
+            if choice in (0, 1):
+                self._uninstall_in_background(app.name, *(only_steam if choice == 0 else
+                                                          (both, f"{app.name} removed and {what} uninstalled")))
+            return
+        keeps = ("The games you installed with it stay in its folders" if app.kind == "store" else
+                 "Its settings and sign-ins stay")
+        choice = Sheet.ask(self, f"Uninstall {app.name}?", f"Removes {what} from the Deck, with its Steam shortcut and "
+                           f"artwork. {keeps} (~/.var/app/{flatpak}), in case you install it again.",
+                           ("Uninstall", "Only remove from Steam", "Keep"), primary=2, danger=(0, 1))
+        if choice in (0, 1):
+            self._uninstall_in_background(app.name, *((both,) if choice == 0 else only_steam))
+
+    def uninstall_addon(self, a: addons.Addon) -> None:
+        """Uninstall an app from Games or Tools (from there, or from Installed programs)."""
+        if self.busy_with("addon"):
+            return
+        yours = addons.shortcut_of_yours(a)
+        shortcut = (" The Steam shortcut you added yourself stays: remove it in Steam if you like." if yours else
+                    " Its Steam shortcut goes too." if any(x.id == f"addon-{a.id}" for x in self.library.load()) else "")
+        if Sheet.ask(self, f"Uninstall {a.name}?", f"Removes {a.name} from the Deck.{shortcut} {addons.keeps(a)}, in "
+                     "case you install it again.", ("Uninstall", "Keep"), primary=1, danger=(0,)) != 0:
+            return
+
+        def after() -> None:
+            left = addons.appimage(a)
+            if left is not None:  # (the one its own installer made: ~/.local/opt/xodus-nexus)
+                Sheet.ask(self, f"{a.name} is still here", f"Its own installer put a copy in {breakable(left.parent)}. "
+                          "Use that installer's uninstall script to remove it.", ("Close",))
+
+        self._uninstall_in_background(a.name, lambda: addons.uninstall(a, self.paths), kind="addon", after=after)
+
+    def uninstall_flatpak(self, flatpak: str) -> None:
+        """Uninstall a Flathub app (and the Deckhand entries that run in it, which can't work without it)."""
+        a = next((x for x in addons.ADDONS if x.app == flatpak), None)
+        if a is not None:
+            self.uninstall_addon(a)
+            return
+        if self.busy_with("uninstall"):
+            return
+        what = streaming.app_name(flatpak)
+        users = streaming.used_by(flatpak, self.library.load(), streaming.installed_apps())
+        also = (f" {', '.join(u.name for u in users)} stop{'s' if len(users) == 1 else ''} working without it, so "
                 f"{'its Steam shortcut goes' if len(users) == 1 else 'their Steam shortcuts go'} too.") if users else ""
         if Sheet.ask(self, f"Uninstall {what}?", f"Removes {what} from the whole Deck.{also} Its settings and "
                      f"sign-ins stay in ~/.var/app/{flatpak}, in case you install it again (Discover can too).",
                      ("Uninstall", "Keep"), primary=1, danger=(0,)) != 0:
             return
-        busy = self.flash(f"Uninstalling {what}…", ms=60_000)
 
-        def run(_s) -> bool:
-            left = False
-            for a in users:
-                left = core.uninstall(a, self.paths) or left
+        def work() -> bool:
             streaming.uninstall_app(flatpak)
             streaming.forget_ours(self.paths, flatpak)
-            return left
+            return any([core.uninstall(u, self.paths) for u in users])
 
-        def finished(left_in_steam: bool) -> None:
-            self.toast.dismiss(busy)
-            self.flash(f"{what} uninstalled")
-            self.streaming.installed = self.stores.installed = None  # (read again)
-            if self.stack.currentWidget() in (self.streaming, self.stores, self.installed):
-                self.stack.currentWidget().refresh()
-            if left_in_steam:
-                Sheet.ask(self, f"{what} uninstalled", LEFT_IN_STEAM, ("Close",))
-
-        self.run_worker(run, finished, lambda m: (self.toast.dismiss(busy),
-                                                  Sheet.ask(self, "Couldn't uninstall", m, ("Close",))),
-                        kind="uninstall")
+        self._uninstall_in_background(what, work)
 
     def switch_look(self) -> None:
         """Dusk ⇄ cloud, Arcadia's two schemes. Remembered; everything drawn from now on uses it."""

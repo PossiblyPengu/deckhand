@@ -8,10 +8,10 @@ from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QVBoxLayout, QWidget
 
-from .. import artwork, core, fixes, saves, streaming
+from .. import addons, artwork, core, fixes, saves, streaming, versions
 from ..widgets import VERSION_ROLE, Sheet, StatusLine, button, label
-from .common import (page_header, KIND_LABEL, PAGE_MARGINS, Page, STEAM_STATE, ago, badge_icon, glyph_icon, on_choose,
-                     select_row, set_pill, version_cell)
+from .common import (page_header, KIND_LABEL, PAGE_MARGINS, Page, STEAM_STATE, ago, app_row_icon, badge_icon, glyph_icon,
+                     on_choose, select_row, set_pill, version_cell)
 from .threads import SizesThread
 
 ORDERS = ("newest", "name", "size")  # Y cycles the order Installed programs is listed in
@@ -83,7 +83,8 @@ class InstalledPage(Page):
         self.versions: dict[str, str] = {}  # program id → the version its .exe carries ("" when it says none)
         self.steam: dict[str, str] = {}  # app id → core.steam_state
         self.leftovers: dict[str, Path] = {}  # "leftover:<folder>" → prefix of an unfinished install
-        self.flatpaks: dict[str, str] = {}  # "flatpak:<id>" → a Flathub app Deckhand installed that nothing uses now
+        self.flatpaks: dict[str, str] = {}  # "flatpak:<id>" → a Flathub app on the Deck without an entry of its own
+        self.appimages: dict[str, addons.Addon] = {}  # "addon:<id>" → the same for Arcadia, Nexus and Solstice
         self.thread: SizesThread | None = None
         self._update_subtitle()
 
@@ -115,12 +116,23 @@ class InstalledPage(Page):
             it.setData(Qt.ItemDataRole.UserRole, key)
             set_pill(it, "Unfinished", "busy")
             rows.append(it)
-        self.flatpaks = {f"flatpak:{i}": i for i in streaming.unused(self.win.paths, apps, streaming.installed_apps())}
-        for key, flatpak in self.flatpaks.items():
-            it = QListWidgetItem(f"{streaming.app_name(flatpak)}\nFrom Flathub  ·  Nothing in Deckhand uses it now")
-            it.setIcon(glyph_icon("disc"))
+        # Apps with no entry of their own (a tool, or one whose Steam shortcut was removed) are installed all the same.
+        self.flatpaks = {f"flatpak:{i}": i for i in streaming.unlisted(self.win.paths, apps, streaming.installed_apps())}
+        self.appimages = {f"addon:{a.id}": a for a in addons.ADDONS
+                          if f"addon-{a.id}" not in self.apps and addons.appimage(a) is not None}
+        for key, what in {**self.flatpaks, **self.appimages}.items():
+            app_id, name, site = (what.id, what.name, what.site) if isinstance(what, addons.Addon) else (
+                versions.by_flatpak(what) or what, streaming.app_name(what), "Flathub")
+            browser = what in streaming.BROWSERS
+            it = QListWidgetItem(f"{name}\nFrom {site}" + ("  ·  Nothing in Deckhand uses it now" if browser else ""))
+            it.setIcon(app_row_icon(app_id))
             it.setData(Qt.ItemDataRole.UserRole, key)
-            set_pill(it, "Not used", "todo")
+            if versions.tracked(app_id) is not None:
+                it.setData(VERSION_ROLE, version_cell(self.win.info(app_id)))
+            runs = str(addons.appimage(what)) if isinstance(what, addons.Addon) else what
+            in_steam = any(runs in f"{e.get('Exe', '')} {e.get('LaunchOptions', '')}" for _cfg, e in entries)
+            set_pill(it, "Not used" if browser else STEAM_STATE["in" if in_steam else "out"],
+                     "done" if in_steam and not browser else "todo")
             rows.append(it)
         self.list.clear()
         for it in self._ordered(rows):
@@ -129,7 +141,7 @@ class InstalledPage(Page):
             select_row(self.list, picked)  # (the entry that was picked stays picked)
         if self.list.currentRow() < 0 and self.list.count():
             self.list.setCurrentRow(0)
-        if not (apps or self.leftovers or self.flatpaks):
+        if not self._anything():
             self._close_search(focus=False)  # (nothing installed: nothing to search)
         self._apply_search()
         if self.thread is not None:
@@ -142,6 +154,9 @@ class InstalledPage(Page):
         t.finished.connect(lambda t=t: self._size_thread_done(t))
         self.thread = t
         t.start()
+
+    def _anything(self) -> bool:
+        return bool(self.apps or self.leftovers or self.flatpaks or self.appimages)
 
     def _size_thread_done(self, t: SizesThread) -> None:
         if self.thread is t:
@@ -304,7 +319,7 @@ class InstalledPage(Page):
             if match:
                 first = i if first < 0 else first
                 matches += 1
-        installed = bool(self.apps or self.leftovers or self.flatpaks)
+        installed = self._anything()
         self.list.setVisible(installed and matches > 0)
         self.empty.setVisible(not installed)  # (only for nothing installed, never for a search that found nothing)
         self.none.setVisible(installed and matches == 0 and bool(text))
@@ -322,8 +337,10 @@ class InstalledPage(Page):
             self.win.leftover_chosen(self.leftovers[key], self.sizes.get(key))
             return
         if key in self.flatpaks:
-            if not self.win.busy_with("uninstall"):
-                self.win.uninstall_flatpak(self.flatpaks[key])
+            self.win.uninstall_flatpak(self.flatpaks[key])
+            return
+        if key in self.appimages:
+            self.win.uninstall_addon(self.appimages[key])
             return
         app = self.apps.get(key)
         if app is None or self.win.busy_with("uninstall") or self.win.busy_with("fix"):
@@ -338,7 +355,7 @@ class InstalledPage(Page):
                     "Only send it again if it's not there: otherwise you'll get a duplicate.")
             actions.append(("Send to Steam again", lambda: self.win.add_to_steam(app)))
         else:
-            text = "This program isn't in your Steam library."
+            text = f"{'This program' if app.kind == 'program' else app.name} isn't in your Steam library."
             actions.append(("Add to Steam", lambda: self.win.add_to_steam(app)))
         uninstall = len(actions)
         if app.kind == "program":
@@ -359,7 +376,7 @@ class InstalledPage(Page):
                                 lambda: self._delete_installer(app)))
             actions.append(("Unpin" if app.id in self.pins else "Pin to top", lambda: self._toggle_pin(app)))
         else:
-            actions.append(("Remove", lambda: self.win.uninstall(app)))
+            actions.append((streaming.remove_word(app), lambda: self.win.uninstall(app)))
         actions.append(("Close", None))
         choice = Sheet.ask(self, app.name, text, tuple(t for t, _f in actions), primary=len(actions) - 1,
                            danger=(uninstall,))
@@ -450,7 +467,7 @@ class InstalledPage(Page):
 
     def x(self) -> None:
         """X: search the list. In Game Mode Steam's own keyboard comes up, as it does for any text box."""
-        if not (self.apps or self.leftovers or self.flatpaks):  # (nothing installed: nothing to search)
+        if not self._anything():  # (nothing installed: nothing to search)
             return
         self._search_open = True
         self.search.show()
@@ -459,7 +476,7 @@ class InstalledPage(Page):
 
     def y(self) -> None:
         """Y: list Installed programs in the next order: newest first, A to Z, largest first."""
-        if not (self.apps or self.leftovers or self.flatpaks):  # (nothing installed: nothing to sort)
+        if not self._anything():  # (nothing installed: nothing to sort)
             return
         self.order = ORDERS[(ORDERS.index(self.order) + 1) % len(ORDERS)]
         self.win.paths.remember(installed_order=self.order)
@@ -486,6 +503,6 @@ class InstalledPage(Page):
             return self.with_paging([("A", "Select", self.win.nav_activate), ("B", "Close", self.back),
                                      ("Y", "Sort", self.y), ("☰", "Menu", self.win.open_menu)])
         hints = [("A", "Select", self.win.nav_activate), ("B", "Back", self.back)]
-        if self.apps or self.leftovers or self.flatpaks:  # (nothing installed: nothing to search or sort)
+        if self._anything():  # (nothing installed: nothing to search or sort)
             hints += [("X", "Search", self.x), ("Y", "Sort", self.y)]
         return self.with_paging([*hints, ("☰", "Menu", self.win.open_menu)])

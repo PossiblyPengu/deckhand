@@ -173,12 +173,14 @@ class TestFlathubAddons(FlatpakEnv):
         # Uninstalling: the shortcut goes, then the app.
         self.assertFalse(core.uninstall(app, self.paths, roots=[self.steam]))
         streaming.uninstall_app(discord.app)
-        self.assertIn("uninstall --system -y --noninteractive com.discordapp.Discord", self.calls())
+        self.assertIn("uninstall --system -y --noninteractive app/com.discordapp.Discord/x86_64/stable", self.calls())
         self.assertNotIn(discord.app, streaming.installed_apps())
         self.assertEqual(core.steam_shortcuts([self.steam]), [])
 
-    def test_uninstalling_an_app_installed_for_all_users_is_explained(self):
+    def test_an_app_that_flatpak_wont_uninstall_is_explained(self):
         from deckhand import streaming
+        streaming.install_app("com.github.tchx84.Flatseal")
+        os.environ["FAKE_FLATPAK_STUCK"] = "1"
         with self.assertRaises(core.InstallError) as ctx:
             streaming.uninstall_app("com.github.tchx84.Flatseal")
         self.assertIn("Discover", str(ctx.exception))
