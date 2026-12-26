@@ -56,10 +56,11 @@ class DonePage(Page):
         elif how == "requested":
             self.heading.setText(f"✓  {app.name} is installed and sent to Steam")
             msg = ("Look for it in your library under Non-Steam. If it's not there after restarting Steam, use "
-                   "☰ Menu → Installed programs → Add to Steam.")
+                   f"My apps → {app.name} → Add to Steam.")
         elif how == "unavailable":
             self.heading.setText(f"✓  {app.name} is installed")
-            msg = "Steam didn't respond, so it wasn't added. " + close_steam_first()
+            msg = ("Steam didn't respond, so it wasn't added. "
+                   + close_steam_first(f"My apps → {app.name} → Add to Steam"))
         else:
             self.heading.setText(f"✓  {app.name} is installed")
             msg = "No Steam account was found on this Deck, so it couldn't be added to Steam."
@@ -101,3 +102,12 @@ class DonePage(Page):
 
     def hints(self):
         return [("A", "Select", self.win.nav_activate), ("B", "Done", self.back), ("☰", "Menu", self.win.open_menu)]
+
+    def back(self) -> None:
+        """To My apps, where the new program is, or to the page of the store it is."""
+        if self.win.install_from:
+            self.win.open_app(self.win.install_from)
+            return
+        if self.app is not None:
+            self.win.mine.at = self.win.deck.id_of(self.app)
+        self.win.open_tab("mine")

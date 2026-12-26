@@ -62,6 +62,16 @@ class TestPadState(unittest.TestCase):
         self.assertEqual(self.pad.feed(gamepad.EV_ABS, gamepad.ABS_Y, 12000), [])  # (held until well back)
         self.assertEqual(self.pad.feed(gamepad.EV_ABS, gamepad.ABS_Y, 3000), [("down", False)])
 
+    def test_l2_and_r2_count_once_pulled_and_let_go_late(self):
+        self.assertEqual(self.pad.feed(gamepad.EV_ABS, 0x05, 120), [])  # (a finger resting on it)
+        self.assertEqual(self.pad.feed(gamepad.EV_ABS, 0x05, 220), [("rt", True)])
+        self.assertEqual(self.pad.feed(gamepad.EV_ABS, 0x05, 255), [])
+        self.assertEqual(self.pad.feed(gamepad.EV_ABS, 0x05, 120), [])  # (held until well back)
+        self.assertEqual(self.pad.feed(gamepad.EV_ABS, 0x05, 10), [("rt", False)])
+        self.assertEqual(self.pad.feed(gamepad.EV_ABS, 0x02, 255), [("lt", True)])
+        self.assertEqual(self.pad.feed(gamepad.EV_KEY, 0x139, 1), [("rt", True)])  # (a pad with them as buttons)
+        self.assertEqual(self.pad.feed(gamepad.EV_KEY, 0x139, 0), [("rt", False)])
+
     def test_other_events_are_ignored(self):
         self.assertEqual(self.pad.feed(0x00, 0, 0), [])  # (a sync report)
         self.assertEqual(self.pad.feed(gamepad.EV_KEY, 0x2FF, 1), [])  # (a button Deckhand doesn't use)

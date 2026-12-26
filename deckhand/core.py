@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -29,6 +30,9 @@ ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".iso")  # a setup file inside one of
 
 
 # ── Paths ────────────────────────────────────────────────────────────────────
+
+
+_STATE_LOCK = threading.RLock()  # (see Paths.change)
 
 
 @dataclass
@@ -80,14 +84,21 @@ class Paths:
         return data if isinstance(data, dict) else {}
 
     def remember(self, **values) -> None:
-        data = {**self.state(), **values}
-        try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_file.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            os.replace(tmp, self.state_file)
-        except OSError:
-            pass
+        self.change(lambda state: values)
+
+    def change(self, what: Callable[[dict], dict]) -> None:
+        """Remember what `what(the state now)` returns. One change at a time: background checks and the window both
+        remember things, and two at once would each write back the state without the other's change."""
+        with _STATE_LOCK:
+            state = self.state()
+            data = {**state, **what(state)}
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+                tmp = self.state_file.with_suffix(f".{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                os.replace(tmp, self.state_file)
+            except OSError:
+                pass
 
 
 # ── The data folder: ~/.local/share/deckhand ─────────────────────────────────
@@ -133,6 +144,18 @@ def logo_file(key: str) -> Path | None:
     """The bundled logo of a streaming service, game store or add-on, by its id."""
     p = LOGOS / f"{key}.png"
     return p if p.is_file() else None
+
+
+def logo_is_old(app: "App", paths: Paths, key: str) -> bool:
+    """Does the app still have the picture an older Deckhand gave it? (Its copy of the logo, and the logo has changed.)
+    Only a copy Deckhand made counts: an icon from anywhere else is left alone."""
+    logo, copy = logo_file(key), paths.icons / f"{app.id}.png"
+    if logo is None or app.icon != str(copy):
+        return False
+    try:
+        return copy.read_bytes() != logo.read_bytes()
+    except OSError:
+        return True  # (it's gone)
 
 
 def use_logo(app: "App", paths: Paths, key: str) -> bool:
@@ -1630,12 +1653,12 @@ class Installer:
             self._log_directx(pfx)
             self._log("Cancelled.")
             self.close()
-            shutil.rmtree(compat, ignore_errors=True)
+            remove_tree(compat)
             raise
         except InstallError:
             self._log_directx(pfx)
             self.close()
-            shutil.rmtree(compat, ignore_errors=True)
+            remove_tree(compat)
             raise
         except BaseException:
             self.close()
@@ -1929,14 +1952,15 @@ def load_install_info(compat: Path) -> dict:
     return info if isinstance(info, dict) else {}
 
 
-def prefix_in_use(compat: Path) -> bool:
-    """Is anything still running in this prefix (e.g. an installer that outlived Deckhand)?"""
+def prefix_processes(compat: Path) -> list[int]:
+    """The processes that run in this prefix: a game, or an installer that outlived Deckhand."""
     keys = {f"WINEPREFIX={compat / 'pfx'}".encode(), f"STEAM_COMPAT_DATA_PATH={compat}".encode()}
     me = os.getpid()
     try:
         pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
     except OSError:
-        return False
+        return []
+    out = []
     for pid in pids:
         if pid == me:
             continue
@@ -1945,8 +1969,63 @@ def prefix_in_use(compat: Path) -> bool:
         except OSError:
             continue
         if any(kv in keys for kv in env.split(b"\0")):
+            out.append(pid)
+    return out
+
+
+def prefix_in_use(compat: Path) -> bool:
+    """Is anything still running in this prefix?"""
+    return bool(prefix_processes(compat))
+
+
+def stop_prefix(compat: Path, wait: float = 4.0) -> None:
+    """End everything that runs in this prefix: first asking, then (after `wait` seconds) for real. Files a program
+    still writes would come back right after they were deleted."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = prefix_processes(compat)
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass  # (it just ended by itself)
+        deadline = time.monotonic() + wait
+        while pids and time.monotonic() < deadline:
+            time.sleep(0.1)
+            pids = prefix_processes(compat)
+        if not pids:
+            return
+
+
+def remove_tree(path: Path) -> bool:
+    """Delete a folder with everything in it, also what is marked read-only (some installers do that: shutil.rmtree
+    alone leaves it behind without a word). Links are deleted, never followed. True if it's gone."""
+    if path.is_symlink():
+        path.unlink(missing_ok=True)
+        return not path.is_symlink()
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.3)
+            _make_writable(path)
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.lexists(path):
             return True
     return False
+
+
+def _make_writable(folder: Path) -> None:
+    """Let the owner change every folder in here (what it takes to delete what's inside them)."""
+    def allow(d: str) -> None:
+        try:
+            os.chmod(d, os.stat(d).st_mode | stat.S_IRWXU)
+        except OSError:
+            pass
+
+    allow(str(folder))
+    for parent, dirs, _files in os.walk(folder):  # (each folder is made readable before it's looked into)
+        for d in dirs:
+            full = os.path.join(parent, d)
+            if not os.path.islink(full):
+                allow(full)
 
 
 def resume_install(paths: Paths, compat: Path, roots: Iterable[Path] | None = None) -> PendingInstall | None:
@@ -2305,8 +2384,20 @@ def remove_shortcuts_for(launcher: str, appid: int, roots: Iterable[Path] | None
 
 def uninstall(app: App, paths: Paths, roots: Iterable[Path] | None = None, running: bool | None = None) -> bool:
     """Remove the program's files (prefix, plus its folder on D: if it was installed there),
-    its Steam shortcut, icon, artwork, launcher and log. Returns True if its Steam shortcut was
-    left for the user to remove in Steam (Steam is running, and would undo an edit)."""
+    its Steam shortcut, icon, artwork, launcher and log. If it's still running, it's ended first. Returns True if its
+    Steam shortcut was left for the user to remove in Steam (Steam is running, and would undo an edit). Raises
+    InstallError when files couldn't be deleted: then it stays listed, to try again."""
+    folders = safe_extra_dirs(app)
+    if app.prefix:
+        prefix = Path(app.prefix)
+        stop_prefix(prefix)
+        if prefix.is_symlink() and (prefix / "pfx").is_dir():  # (moved, to an SD card say, with a link left here)
+            folders.append(prefix.resolve())
+        folders.append(prefix)
+    stuck = [d for d in folders if not remove_tree(d)]
+    if stuck:
+        raise InstallError(f"Some of {app.name}'s files couldn't be deleted, so it stays listed here:\n\n"
+                           + "\n".join(map(str, stuck)) + "\n\nRestart the Deck, then uninstall it again.")
     left_in_steam = False
     if app.steam_appid or app.launcher:
         if running is None:
@@ -2318,10 +2409,6 @@ def uninstall(app: App, paths: Paths, roots: Iterable[Path] | None = None, runni
         else:
             remove_shortcuts_for(app.launcher, app.steam_appid, roots)
     remove_desktop_entry(app)
-    for d in safe_extra_dirs(app):
-        shutil.rmtree(d, ignore_errors=True)
-    if app.prefix:
-        shutil.rmtree(app.prefix, ignore_errors=True)
     files = [paths.logs / f"{app.id}.log", paths.logs / f"{app.id}-launch.log", *map(Path, app.artwork)]
     if not left_in_steam:
         files.append(Path(app.launcher))
@@ -2726,30 +2813,67 @@ def _version_strings(blob: bytes) -> dict[str, str]:
     return out
 
 
-def exe_file_description(exe: Path) -> str:
-    """The FileDescription (or ProductName) a Windows program's .exe carries — the app menu's second
-    line — "" when it has none or isn't a Windows program."""
+def exe_strings(exe: Path) -> dict[str, str]:
+    """What a Windows program's .exe says about itself (FileDescription, ProductName, ProductVersion…), {} when it
+    says nothing or isn't a Windows program."""
     try:
         with open(exe, "rb") as f:
             mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
     except (OSError, ValueError):
-        return ""
+        return {}
     try:
         tree = _pe_rsrc(mm)
         if tree is None:
-            return ""
+            return {}
         entries, leaf = tree
         for type_id, target in entries(0):
             if type_id == _RT_VERSION and target & 0x80000000:
                 blob = leaf(target)
                 if blob:
-                    strings = _version_strings(blob)
-                    return strings.get("FileDescription") or strings.get("ProductName") or ""
-        return ""
+                    return _version_strings(blob)
+        return {}
     except (struct.error, IndexError, ValueError, KeyError):
-        return ""
+        return {}
     finally:
         mm.close()
+
+
+def exe_file_description(exe: Path) -> str:
+    """The FileDescription (or ProductName) a Windows program's .exe carries — the app menu's second
+    line — "" when it has none or isn't a Windows program."""
+    strings = exe_strings(exe)
+    return strings.get("FileDescription") or strings.get("ProductName") or ""
+
+
+def strip_v(version: str) -> str:
+    """"2.22.4" for "v2.22.4"."""
+    return version[1:] if version[:1] in ("v", "V") and version[1:2].isdigit() else version
+
+
+def exe_version(exe: Path) -> str:
+    """The version a Windows program's .exe carries, the way people write it ("1, 6, 0, 0" → "1.6"), "" when it has
+    none worth showing."""
+    strings = exe_strings(exe)
+    for key in ("ProductVersion", "FileVersion"):
+        m = re.match(r"\s*[vV]?(\d+(?:\s*[.,]\s*\d+)*)", strings.get(key, ""))
+        if not m:
+            continue
+        parts = [str(int(n)) for n in re.findall(r"\d+", m.group(1))]
+        while len(parts) > 2 and parts[-1] == "0":
+            parts.pop()
+        if any(n != "0" for n in parts):
+            return ".".join(parts)
+    return ""
+
+
+def steamos_version(path: Path = Path("/etc/os-release")) -> str:
+    """"3.7.13" on SteamOS, "" on anything else."""
+    try:
+        text = path.read_text("utf-8", "replace")
+    except OSError:
+        return ""
+    said = {k: v.strip().strip("\"'") for k, _, v in (line.partition("=") for line in text.splitlines())}
+    return said.get("VERSION_ID", "") if said.get("ID") == "steamos" else ""
 
 
 def steam_is_running() -> bool:

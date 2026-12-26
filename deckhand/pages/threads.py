@@ -7,7 +7,7 @@ from typing import Callable
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from .. import __version__, addons, core, proton, updater
+from .. import __version__, addons, core, proton, streaming, updater, versions
 
 
 class InstallThread(QThread):
@@ -57,12 +57,16 @@ class Worker(QThread):
 
 class SizesThread(QThread):
     size = pyqtSignal(str, object)  # key, bytes (object: sizes can exceed 32-bit int)
+    version = pyqtSignal(str, str)  # key, the version its .exe carries
 
-    def __init__(self, items: list[tuple[str, list[Path]]]):
+    def __init__(self, items: list[tuple[str, list[Path]]], programs: dict[str, Path] | None = None):
+        """`programs`: the .exe of each program whose version isn't known yet."""
         super().__init__()
-        self.items = items
+        self.items, self.programs = items, programs or {}
 
     def run(self) -> None:
+        for key, exe in self.programs.items():  # (first: that takes no time)
+            self.version.emit(key, core.exe_version(exe))
         for key, folders in self.items:
             if self.isInterruptionRequested():
                 return
@@ -78,29 +82,9 @@ class UpdateCheckThread(QThread):
         self.result.emit(update, len(errors) < len(updater.default_sources()))
 
 
-class UpdateDownloadThread(QThread):
-    progress = pyqtSignal(int, int)
-    done = pyqtSignal()
-    failed = pyqtSignal(str)
-
-    def __init__(self, update: updater.Update, target: Path):
-        super().__init__()
-        self.update_, self.target = update, target
-
-    def run(self) -> None:
-        try:
-            tmp = updater.download(self.update_, self.target.parent, self.progress.emit, self.isInterruptionRequested)
-            updater.install(tmp, self.target)
-            self.done.emit()
-        except updater.Cancelled:
-            self.failed.emit("")
-        except Exception as e:  # noqa: BLE001 — shown to the user
-            self.failed.emit(str(e) or type(e).__name__)
-
-
 @dataclass
 class PartResult:
-    """How one of Menu → Updates' parts went (UpdateRunThread)."""
+    """How one part of an update run went (UpdateRunThread)."""
     version: str = ""  # the version that went in ("" when it didn't)
     error: str = ""  # why it didn't ("" when it worked, or didn't run)
     app: core.App | None = None  # (an app set up with a launcher and Steam shortcut: for its artwork)
@@ -110,18 +94,21 @@ class PartResult:
 
 @dataclass
 class UpdateResult:
-    """What came of Menu → Updates' run (UpdateRunThread): how each part it ran went, and whether it was cancelled."""
-    parts: dict[str, PartResult] = field(default_factory=dict)  # id (of updates.SELF_UPDATES) → how it went
+    """What came of an update run (UpdateRunThread): how each part it ran went, and whether it was cancelled."""
+    parts: dict[str, PartResult] = field(default_factory=dict)  # id (see versions.catalog) → how it went
     cancelled: bool = False
 
 
 class UpdateRunThread(QThread):
-    """The updates Menu → Updates runs itself, one after another: Arcadia, Nexus Launcher, Solstice, GE-Proton and
-    Deckhand's own (`parts` names them in the order to do them). Each gets its download, checksum check and setup;
-    whichever fails, the rest still get theirs."""
+    """The updates Deckhand runs itself, one after another: Arcadia, Nexus Launcher, Solstice, GE-Proton, the Flathub
+    apps and Deckhand's own (`parts` names them in the order to do them). Each gets its download, checksum check and
+    setup; whichever fails, the rest still get theirs."""
+    part = pyqtSignal(str)  # this one starts now
+    part_done = pyqtSignal(str, object)  # and it's over: its PartResult
     phase = pyqtSignal(str)  # the download starting now ("Downloading Arcadia…", "Downloading Deckhand 5.0.0…")
     status = pyqtSignal(str)  # what it's doing when no bytes are moving ("Adding Arcadia to Steam…")
     progress = pyqtSignal(int, int)
+    percent = pyqtSignal(int)  # (Flatpak counts in percent, not bytes)
     done = pyqtSignal(object)  # UpdateResult
 
     def __init__(self, parts: list[str], update: updater.Update | None, target: Path | None, paths: core.Paths):
@@ -137,15 +124,23 @@ class UpdateRunThread(QThread):
                 result.cancelled = True  # (cancelled between two: the rest don't start)
                 break
             got = PartResult()
+            self.part.emit(part)
             try:
-                steps[part](got)
-            except updater.Cancelled:
+                steps[part](got) if part in steps else self._flathub(part, got)
+            except (updater.Cancelled, core.Cancelled):
                 result.cancelled = True
                 break
             except Exception as e:  # noqa: BLE001 — shown to the user
                 got.error = str(e) or type(e).__name__
             result.parts[part] = got
+            self.part_done.emit(part, got)
         self.done.emit(result)
+
+    def _flathub(self, part: str, got: PartResult) -> None:
+        app = versions.tracked(part).app
+        self.phase.emit(f"Updating {versions.name(part)} from Flathub…")
+        streaming.update_app(app, progress=self.percent.emit, cancelled=self.isInterruptionRequested)
+        got.version = streaming.installed_versions().get(app) or "the newest version"
 
     def _arcadia(self, got: PartResult) -> None:
         self.phase.emit("Downloading Arcadia…")

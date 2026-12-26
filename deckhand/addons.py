@@ -11,6 +11,7 @@ Steam, as Apps with kind "addon".
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -35,7 +36,8 @@ NEXUS_RELEASES_API = "https://api.github.com/repos/domsvoboda/nexus-launcher/rel
 # Its release files have been named both ways (the project is renaming from Xodus Nexus to Nexus Launcher), newest first.
 NEXUS_FAMILIES = ("Nexus-Launcher-", "Xodus-Nexus-")
 NEXUS_APPIMAGE = "Nexus-Launcher.AppImage"  # what the project's own installer calls it too
-SOLSTICE_RELEASE_API = "https://api.github.com/repos/PossiblyPengu/Solstice/releases/latest"
+SOLSTICE_RELEASES = "https://github.com/PossiblyPengu/Solstice/releases"
+SOLSTICE_LATEST = f"{SOLSTICE_RELEASES}/latest/download/latest-linux.yml"
 SOLSTICE_APPIMAGE = "Solstice.AppImage"  # the name Deckhand keeps its copy under
 
 
@@ -50,24 +52,12 @@ class Addon:
     steam: bool = False  # (a Flathub app) also added to Steam, to use it in Game Mode
 
     @property
-    def section(self) -> str:
-        """Where it's listed: "stores" (the Games section: a way to get games) or "addons" (Tools)."""
-        return "stores" if self.id in GAME_ADDONS else "addons"
-
-    @property
-    def where(self) -> str:
-        """How to find it in Deckhand, as said in messages: "Games → Arcadia", "Tools → Decky Loader"."""
-        return f"{SECTION_TITLES[self.section]} → {self.name}"
-
-    @property
     def service(self) -> streaming.Service:
         """A Flathub add-on, as the streaming code sets it up."""
         return streaming.Service(self.id, self.name, self.blurb, app=self.app, color=self.color)
 
 
-# The two sections that list add-ons, and how each groups them under headings (ids of add-ons and stores, in order).
-SECTION_TITLES = {"stores": "Games", "addons": "Tools"}
-GAME_ADDONS = ("arcadia", "nexus", "solstice", "lutris")  # ways to get games: listed under Games, with the stores
+ADDONS = ("arcadia", "nexus", "solstice", "lutris")  # ways to get games: listed under Games, with the stores
 GAMES_LAYOUT = (
     ("Retro games", ("addon:arcadia",)),
     ("Game launchers", ("store:heroic", "addon:lutris", "store:itch", "store:prism")),
@@ -94,7 +84,7 @@ ADDONS = (
           "#5c6bc0", app="net.davidotek.pupgui2"),
     Addon("protontricks", "Protontricks", "Winetricks for your Steam games' Windows setups", "Flathub", "#8e2a2a",
           app="com.github.Matoking.protontricks"),
-    Addon("ludusavi", "Ludusavi", "Back up and restore the saves of all your games (Arcadia syncs emulator saves to the cloud)", "Flathub", "#2e7d32",
+    Addon("ludusavi", "Ludusavi", "Back up and restore the saves of all your games", "Flathub", "#2e7d32",
           app="com.github.mtkennerly.ludusavi"),
     Addon("flatseal", "Flatseal", "Change what Flatpak apps may access (folders, SD card…)", "Flathub", "#4a86cf",
           app="com.github.tchx84.Flatseal"),
@@ -207,28 +197,31 @@ def nexus_shortcut_of_yours(roots=None, home: Path | None = None) -> int:
     return 0
 
 
-def status(a: Addon, home: Path | None = None, installed: set[str] | None = None) -> str:
-    """What's on the Deck. `installed`: Flatpak apps (None while they're still being read)."""
+def status(a: Addon, home: Path | None = None, installed: set[str] | None = None, version: str = "") -> str:
+    """What's on the Deck: "Installed (0.1.8)", "Installed" when its version isn't known, or "Not installed".
+    `installed`: Flatpak apps (None while they're still being read). `version`: the one it's known to be."""
     if a.app:
-        return "…" if installed is None else "Installed" if a.app in installed else "Not installed"
-    if a.id == "nexus":
-        return "Installed" if nexus_app(home) else "Not installed"
-    if a.id == "solstice":
-        return "Installed" if solstice_app(home) else "Not installed"
-    if a.id == "ge-proton":
+        here = None if installed is None else a.app in installed
+    elif a.id == "nexus":
+        here = nexus_app(home) is not None
+    elif a.id == "solstice":
+        here = solstice_app(home) is not None
+    elif a.id == "ge-proton":
         from . import proton
 
         have = proton.installed()
-        return f"Installed ({have[0]})" if have else "Not installed"
-    if a.id == "arcadia":
-        if not arcadia_app(home):
-            return "Not installed"
-        v = arcadia_version(home)
-        return f"Installed ({v})" if v else "Installed"
-    if a.id == "decky":
+        here, version = bool(have), have[0] if have else ""
+    elif a.id == "arcadia":
+        here = arcadia_app(home) is not None
+        version = version or (arcadia_version(home) if here else "")
+    elif a.id == "decky":
         v = decky_version(home)
-        return f"Installed ({v})" if v and v != "installed" else ("Installed" if v else "Not installed")
-    return "Not installed"
+        here, version = v is not None, v if v and v != "installed" else ""
+    else:
+        here = False
+    if here is None:
+        return "…"
+    return "Not installed" if not here else f"Installed ({version})" if version else "Installed"
 
 
 # ── Desktop Mode ─────────────────────────────────────────────────────────────
@@ -511,12 +504,19 @@ def remove_arcadia_tools(home: Path | None = None) -> None:
 def uninstall_arcadia(app: core.App | None, paths: core.Paths, roots=None, home: Path | None = None) -> bool:
     """Arcadia's AppImage, its setup tools, launcher and shortcut go; its settings (~/Arcadia) and your games stay.
     True if the shortcut was left for you to remove in Steam."""
-    left = core.uninstall(app, paths, roots=roots) if app is not None else False
-    for appimage in arcadia_apps(home):
-        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
-            f.unlink(missing_ok=True)
+    _remove_appimages(arcadia_apps(home))
     remove_arcadia_tools(home)
-    return left
+    return core.uninstall(app, paths, roots=roots) if app is not None else False
+
+
+def _remove_appimages(files: list[Path]) -> None:
+    """Delete an app's AppImage(s), each with the version kept from before its last update."""
+    for appimage in files:
+        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError as e:
+                raise core.InstallError(f"{f} couldn't be deleted ({e.strerror}).") from e
 
 
 def open_arcadia(home: Path | None = None) -> None:
@@ -672,13 +672,8 @@ def uninstall_nexus(app: core.App | None, paths: core.Paths, roots=None) -> bool
     """Deckhand's shortcut, launcher and menu entry go, and the AppImage in ~/Applications. A copy from the
     project's own installer is left to its own uninstall script. Games, saves and the runtime stay. True if the
     shortcut was left for you to remove in Steam."""
-    left = core.uninstall(app, paths, roots=roots) if app is not None else False
-    apps = Path.home() / "Applications"
-    for appimage in nexus_apps():
-        if appimage.parent == apps:
-            for f in (appimage, appimage.with_name(appimage.name + ".previous")):
-                f.unlink(missing_ok=True)
-    return left
+    _remove_appimages([f for f in nexus_apps() if f.parent == Path.home() / "Applications"])
+    return core.uninstall(app, paths, roots=roots) if app is not None else False
 
 
 def open_nexus(home: Path | None = None) -> None:
@@ -719,50 +714,45 @@ def solstice_shortcut_of_yours(roots=None, home: Path | None = None) -> int:
     return 0
 
 
-def solstice_asset(assets: list[dict]) -> dict | None:
-    """The Linux AppImage among a Solstice release's files (Solstice-<version>.AppImage)."""
-    for a in assets:
-        if not isinstance(a, dict) or not a.get("browser_download_url"):
-            continue
-        name = str(a.get("name", "")).lower()
-        if name == "solstice.appimage" or (name.startswith("solstice-") and name.endswith(".appimage")):
-            return a
-    return None
-
-
 def solstice_release(fetch: Callable[[str], bytes] | None = None) -> tuple[str, str, str]:
-    """(version, AppImage URL, sha256 or "") of Solstice's latest release. GitHub lists each file's sha256, and it
-    is required: nothing is downloaded without one."""
-    data = json.loads((fetch or (lambda url: updater.fetch(url, timeout=30)))(SOLSTICE_RELEASE_API))
-    if not isinstance(data, dict):
-        data = {}
-    asset = solstice_asset(data.get("assets") or [])
-    if not asset:
+    """(version, AppImage URL, sha512) of Solstice's latest release, from the latest-linux.yml every release has (the
+    file Solstice updates itself from). It is a plain download: GitHub's API, which answers only so many requests an
+    hour, isn't needed. The checksum is required: nothing is downloaded without one."""
+    text = (fetch or (lambda url: updater.fetch(url, timeout=30)))(SOLSTICE_LATEST).decode("utf-8", "replace")
+
+    def field(name: str) -> str:  # (the ones at the start of a line: those of the AppImage itself)
+        m = re.search(rf"^{name}:[ \t]*(['\"]?)(\S+)\1[ \t]*\r?$", text, re.M)
+        return m.group(2) if m else ""
+
+    version, name = field("version"), field("path")
+    if not re.fullmatch(r"\d+(\.\d+)*", version) or not re.fullmatch(r"[\w.-]+\.AppImage", name):
         raise core.InstallError("Couldn't find Solstice's AppImage in its latest release. Try again later.")
-    digest = str(asset.get("digest") or "")
-    sha = digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
-    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+    try:
+        sha = base64.b64decode(field("sha512"), validate=True)
+    except ValueError:
+        sha = b""
+    if len(sha) != hashlib.sha512().digest_size:
         raise core.InstallError("Solstice's release doesn't list a checksum for its download, so nothing was "
                                 "downloaded. Try again later.")
-    return str(data.get("tag_name", "")).lstrip("v"), str(asset["browser_download_url"]), sha
+    return version, f"{SOLSTICE_RELEASES}/download/v{version}/{name}", sha.hex()
 
 
 def download_solstice(progress: Callable[[int, int], None] = lambda done, total: None,
                       fetch: Callable[[str], bytes] | None = None, opener=None, home: Path | None = None,
                       info: dict | None = None, cancelled: Callable[[], bool] = lambda: False) -> str:
     """Download Solstice's latest AppImage into ~/Applications (over the one there, once it's whole and checked
-    against the SHA-256 GitHub lists for it). Returns its version. `info` is filled with what was fetched
+    against the SHA-512 its release lists for it). Returns its version. `info` is filled with what was fetched
     ({"url", "sha", "algo", "verified"}) for the download log."""
     version, url, sha = solstice_release(fetch)
     if info is not None:
-        info.update(url=url, sha=sha, algo="sha256", verified=True)
+        info.update(url=url, sha=sha, algo="sha512", verified=True)
     dest = solstice_app(home) or (home or Path.home()) / "Applications" / SOLSTICE_APPIMAGE
 
     def check(head: bytes) -> None:
         if not head.startswith(b"\x7fELF"):
             raise core.InstallError("The Solstice download was damaged. Try again.")
 
-    digest = hashlib.sha256()
+    digest = hashlib.sha512()
     new = updater.download_to(url, dest.with_name(f".{dest.name}.new"), progress, opener, digest=digest, check=check,
                               cancelled=cancelled)
     if sha and digest.hexdigest() != sha:
@@ -809,11 +799,8 @@ def uninstall_solstice(app: core.App | None, paths: core.Paths, roots=None, home
     """Deckhand's shortcut, launcher and menu entry go, and the AppImage in ~/Applications. Solstice's saved PCs,
     settings and presets stay, in case you install it again. True if the shortcut was left for you to remove in
     Steam."""
-    left = core.uninstall(app, paths, roots=roots) if app is not None else False
-    for appimage in solstice_apps(home):
-        for f in (appimage, appimage.with_name(appimage.name + ".previous")):
-            f.unlink(missing_ok=True)
-    return left
+    _remove_appimages(solstice_apps(home))
+    return core.uninstall(app, paths, roots=roots) if app is not None else False
 
 
 def open_solstice(home: Path | None = None) -> None:
@@ -822,3 +809,38 @@ def open_solstice(home: Path | None = None) -> None:
         raise core.InstallError("Solstice isn't downloaded yet.")
     subprocess.Popen([str(app)], env=core.clean_env(), start_new_session=True, cwd=str(app.parent),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+# ── Uninstalling ─────────────────────────────────────────────────────────────
+
+
+def appimage(addon_: Addon) -> Path | None:
+    """The AppImage an add-on runs from, if it's one and it's here."""
+    find = {"arcadia": arcadia_app, "nexus": nexus_app, "solstice": solstice_app}.get(addon_.id)
+    return find() if find else None
+
+
+def shortcut_of_yours(addon_: Addon) -> bool:
+    """Is it in Steam through a shortcut you made yourself (which Deckhand leaves alone)?"""
+    find = {"arcadia": arcadia_shortcut_of_yours, "nexus": nexus_shortcut_of_yours,
+            "solstice": solstice_shortcut_of_yours}.get(addon_.id)
+    return bool(find and find())
+
+
+def keeps(addon_: Addon) -> str:
+    """What uninstalling it leaves on the Deck, as said before it's done."""
+    return {"arcadia": "Your games, saves and Arcadia's settings (in ~/Arcadia) stay",
+            "nexus": "Your games, saves, runtime and sign-in stay",
+            "solstice": "Your saved PCs, settings and presets (in ~/.config/Solstice) stay",
+            }.get(addon_.id, f"Its settings and sign-ins stay in ~/.var/app/{addon_.app}")
+
+
+def uninstall(addon_: Addon, paths: core.Paths) -> bool:
+    """Uninstall an add-on: the app first, then its Steam shortcut (so one that couldn't be uninstalled stays listed).
+    True if the shortcut was left for you to remove in Steam."""
+    app = next((a for a in core.Library(paths).load() if a.id == f"addon-{addon_.id}"), None)
+    if not addon_.app:
+        return {"arcadia": uninstall_arcadia, "nexus": uninstall_nexus,
+                "solstice": uninstall_solstice}[addon_.id](app, paths)
+    streaming.uninstall_app(addon_.app)
+    return core.uninstall(app, paths) if app is not None else False

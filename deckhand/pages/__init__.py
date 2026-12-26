@@ -1,18 +1,15 @@
 """Deckhand's pages, one module each; MainWindow (in app.py) switches between them."""
 from __future__ import annotations
 
-from .addons import AddonsPage
+from .app_page import AppPage
 from .browser import BrowserPage
 from .done import DonePage
+from .get import GetPage
 from .home import HomePage
-from .hub import HubPage
 from .install import InstallPage
-from .installed import InstalledPage
+from .mine import MinePage
 from .pick import PickPage
-from .start import StartPage
-from .stores import StoresPage
-from .streaming import StreamingPage
 from .update import UpdatePage
 
-__all__ = ["AddonsPage", "BrowserPage", "DonePage", "HomePage", "HubPage", "InstallPage", "InstalledPage", "PickPage",
-           "StartPage", "StoresPage", "StreamingPage", "UpdatePage"]
+__all__ = ["AppPage", "BrowserPage", "DonePage", "GetPage", "HomePage", "InstallPage", "MinePage", "PickPage",
+           "UpdatePage"]

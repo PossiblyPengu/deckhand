@@ -203,7 +203,8 @@ def write_steam_artwork(appid: int, name: str, icon: QImage | None, grid_dirs: l
                         pass
             if if_changed and target.is_file():
                 try:
-                    if target.read_bytes() == data:
+                    now = target.read_bytes()
+                    if now == data or same_picture(QImage.fromData(now), QImage.fromData(data)):
                         continue  # (already the image Deckhand would write)
                 except OSError:
                     pass
@@ -279,11 +280,11 @@ def logo_image(size: int = 256, background: bool = True) -> QImage:
 #
 # The three suite apps get a full art set in their own look, painted from the same shapes as their marks: Deckhand's
 # graphite tile with the warm-white "d.", coral full stop and Fraunces wordmark; Arcadia's lilac, deep ink "a." and
-# pink full stop; Solstice's night-blue sky with its gold sun half, silver crescent moon and Fraunces wordmark. Every
-# other shortcut keeps the generated art from render().
+# pink full stop; Solstice's night sky with its ring of sun and moon and Fraunces wordmark. Every other shortcut keeps
+# the generated art from render().
 
 APP_ART_BG = {"deckhand": ("#23252b", "#0d0e11"), "arcadia": ("#d9cdf7", "#c0aeee"),
-              "solstice": ("#152552", "#070f2b")}
+              "solstice": ("#1f2536", "#0b0d14")}
 ARCADIA_INK, ARCADIA_DOT = "#2b2238", "#f08fae"
 SOLSTICE_SUN, SOLSTICE_MOON, SOLSTICE_INK = "#ffb938", "#dbe4ff", "#f3f6fc"
 SOLSTICE_QUIET, SOLSTICE_MOON_LOW = "#c7d1ef", "#93a8e0"
@@ -649,24 +650,27 @@ def _deckhand_art(p: QPainter, kind: str, w: int, h: int) -> None:
         p.restore()
 
 
+ARCADIA_GLOW = ("#f7b2c4", "#b9c7f2")
+
+
 def _arcadia_art(p: QPainter, kind: str, w: int, h: int) -> None:
     if kind == "_logo":
         _wordmark(p, QRectF(0, 0, w, h), "Arcadia", 170, ARCADIA_INK, ARCADIA_DOT)
         return
     _art_bg(p, w, h, "arcadia")
     if kind == "p":
-        _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, theme.HUB_TINTS[0], 110)
-        _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, theme.HUB_TINTS[1], 90)
+        _glow(p, w, h, w * 0.28, h * 0.24, w * 0.72, ARCADIA_GLOW[0], 110)
+        _glow(p, w, h, w * 0.76, h * 0.7, w * 0.62, ARCADIA_GLOW[1], 90)
         draw_arcadia_mark(p, QRectF(w * 0.23, h * 0.23, w * 0.54, w * 0.54))
         _wordmark(p, QRectF(40, h * 0.64, w - 80, h * 0.16), "Arcadia", 96, ARCADIA_INK, ARCADIA_DOT)
     elif kind == "":
-        _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, theme.HUB_TINTS[0], 110)
-        _glow(p, w, h, w * 0.75, h * 0.8, h * 0.8, theme.HUB_TINTS[1], 90)
+        _glow(p, w, h, w * 0.2, h * 0.3, h * 0.95, ARCADIA_GLOW[0], 110)
+        _glow(p, w, h, w * 0.75, h * 0.8, h * 0.8, ARCADIA_GLOW[1], 90)
         draw_arcadia_mark(p, QRectF(70, h * 0.5 - h * 0.34, h * 0.68, h * 0.68))
         _wordmark(p, QRectF(380, 60, w - 440, h - 120), "Arcadia", 104, ARCADIA_INK, ARCADIA_DOT)
     else:
-        _glow(p, w, h, w * 0.25, h * 0.3, h * 1.1, theme.HUB_TINTS[0], 110)
-        _glow(p, w, h, w * 0.8, h * 0.75, h * 0.9, theme.HUB_TINTS[1], 90)
+        _glow(p, w, h, w * 0.25, h * 0.3, h * 1.1, ARCADIA_GLOW[0], 110)
+        _glow(p, w, h, w * 0.8, h * 0.75, h * 0.9, ARCADIA_GLOW[1], 90)
         p.save()
         p.setOpacity(0.16)
         draw_arcadia_mark(p, QRectF(w - h * 0.92, h * 0.08, h * 0.84, h * 0.84))
@@ -819,8 +823,36 @@ def _png_data(img: QImage) -> bytes:
     return data.data()
 
 
+# Qt doesn't always draw the same text identically: depending on what the process drew before, the edges of the
+# letters come out slightly different (up to 40 of 255 seen, on under 1 % of the pixels).
+JITTER_LEVEL, JITTER_SHARE = 64, 0.03
+
+
+def same_picture(a: QImage, b: QImage) -> bool:
+    """Whether two images show the same drawing: equal pixels, but for the small differences in how Qt draws text."""
+    if a.isNull() or b.isNull() or a.size() != b.size():
+        return False
+    fmt = QImage.Format.Format_ARGB32_Premultiplied  # (the colour of see-through pixels doesn't count)
+    a, b = a.convertToFormat(fmt), b.convertToFormat(fmt)
+    x, y = (bytes(i.constBits().asarray(i.sizeInBytes())) for i in (a, b))
+    if x == y:
+        return True
+    left = int(a.width() * a.height() * JITTER_SHARE)  # pixels that may still differ
+    line = a.bytesPerLine()
+    for at in range(0, len(x), line):
+        row, other = x[at:at + line], y[at:at + line]
+        if row == other:
+            continue
+        for i in range(0, line, 4):
+            if row[i:i + 4] != other[i:i + 4]:
+                left -= 1
+                if left < 0 or any(abs(p - q) > JITTER_LEVEL for p, q in zip(row[i:i + 4], other[i:i + 4])):
+                    return False
+    return True
+
+
 def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
-    """Paths holding exactly the generic art older Deckhand versions drew for Deckhand's, Arcadia's or Solstice's
+    """Paths holding the generic art older Deckhand versions drew for Deckhand's, Arcadia's or Solstice's
     shortcut (before the own art was tracked): the own art can replace those, while anything else is left alone."""
     if app_art not in APP_ART_BG or not appid:
         return set()
@@ -828,21 +860,16 @@ def old_drawn_art(app_art: str, appid: int, grid_dirs: list[Path]) -> set[str]:
         return set()
     name = {"deckhand": "Deckhand", "arcadia": "Arcadia", "solstice": "Solstice"}[app_art]
     icon = logo_image(512) if app_art == "deckhand" else logo(app_art)
-    # Compare decoded pixels rather than PNG bytes: metadata and compression can differ.
+    # Compare decoded pixels rather than PNG bytes: metadata and compression can differ (and see same_picture).
     # Round-trip the reference through PNG too, so any alpha conversion during saving matches.
-    fmt = QImage.Format.Format_ARGB32
-    drawn = {kind: QImage.fromData(_png_data(render(kind, name, icon)), "PNG").convertToFormat(fmt)
-             for kind in STEAM_ART}
+    drawn = {kind: QImage.fromData(_png_data(render(kind, name, icon)), "PNG") for kind in STEAM_ART}
     out: set[str] = set()
     for grid in grid_dirs:
         for kind, image in drawn.items():
             p = grid / f"{appid}{kind}.png"
             existing = load_icon(str(p)) if p.is_file() else None
-            if existing is not None:
-                got = existing.convertToFormat(fmt)
-                got.setColorSpace(image.colorSpace())  # (compare pixels, not PNG metadata)
-                if got == image:
-                    out.add(str(p))
+            if existing is not None and same_picture(existing, image):
+                out.add(str(p))
     return out
 
 

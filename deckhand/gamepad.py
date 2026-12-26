@@ -19,13 +19,15 @@ _EVENT = struct.Struct("llHHi")  # struct input_event on 64-bit Linux
 BUTTONS = {
     0x130: "a", 0x131: "b", 0x133: "x", 0x134: "y",  # BTN_SOUTH/EAST/NORTH(X)/WEST(Y) as xpad maps them
     0x136: "lb", 0x137: "rb", 0x13A: "select", 0x13B: "start",
+    0x138: "lt", 0x139: "rt",  # BTN_TL2/TR2, on pads that report the triggers as buttons
     0x220: "up", 0x221: "down", 0x222: "left", 0x223: "right",  # BTN_DPAD_* on some pads
 }
 ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y = 0x00, 0x01, 0x10, 0x11
+TRIGGERS = {0x02: "lt", 0x05: "rt"}  # ABS_Z and ABS_RZ: how far L2 and R2 are pulled
 DIRECTIONS = ("up", "down", "left", "right")
 # How each action is written on screen, in the order the Controller screen lists them.
 ACTION_LABELS = {"a": "A", "b": "B", "x": "X", "y": "Y", "up": "▲", "down": "▼", "left": "◀", "right": "▶",
-                 "lb": "L1", "rb": "R1", "select": "⧉", "start": "☰"}
+                 "lb": "L1", "rb": "R1", "lt": "L2", "rt": "R2", "select": "⧉", "start": "☰"}
 
 
 def joystick_devices(devices_text: str | None = None) -> list[tuple[str, list[str]]]:
@@ -57,6 +59,8 @@ class PadState:
     """Turns raw evdev (type, code, value) into ('up', True) / ('a', False) style transitions."""
 
     STICK_ON, STICK_OFF = 16000, 9000  # hysteresis on a ±32767 axis
+    # Of a trigger's 0–255. (Some old pads have their right stick on the same axis, at 128 when it's left alone.)
+    PULL_ON, PULL_OFF = 200, 90
 
     def __init__(self) -> None:
         self.held: set[str] = set()
@@ -72,7 +76,8 @@ class PadState:
     def feed(self, etype: int, code: int, value: int) -> list[tuple[str, bool]]:
         out: list[tuple[str, bool]] = []
         if etype == EV_KEY and code in BUTTONS and value in (0, 1):
-            self._set(BUTTONS[code], value == 1, out)
+            name = BUTTONS[code]
+            self._set(f"button-{name}" if name in ("lt", "rt") else name, value == 1, out)
         elif etype == EV_ABS and code in (ABS_HAT0X, ABS_HAT0Y):
             neg, pos = ("left", "right") if code == ABS_HAT0X else ("up", "down")
             self._set("hat-" + neg, value < 0, out)
@@ -82,7 +87,10 @@ class PadState:
             for name, active in (("stick-" + neg, -value), ("stick-" + pos, value)):
                 on = active > (self.STICK_OFF if name in self.held else self.STICK_ON)
                 self._set(name, on, out)
-        # Report hat/stick as plain directions.
+        elif etype == EV_ABS and code in TRIGGERS:
+            name = "pull-" + TRIGGERS[code]
+            self._set(name, value > (self.PULL_OFF if name in self.held else self.PULL_ON), out)
+        # Report hat/stick as plain directions, and a trigger's button and axis as that trigger.
         return [(n.split("-", 1)[-1], on) for n, on in out]
 
 
