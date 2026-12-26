@@ -758,7 +758,8 @@ def _solstice_logo(p: QPainter, w: int, h: int) -> None:
         px -= 4
     x = (w - total) / 2
     cy = h / 2
-    draw_solstice_mark(p, QRectF(x, cy - mark_s * 0.5, mark_s, mark_s))    baseline = cy + (fm.ascent() - fm.descent()) / 2
+    draw_solstice_mark(p, QRectF(x, cy - mark_s * 0.5, mark_s, mark_s))
+    baseline = cy + (fm.ascent() - fm.descent()) / 2
     path = QPainterPath()
     path.addText(QPointF(x + mark_s + gap, baseline), f, "Solstice")
     grad = QLinearGradient(x + mark_s + gap, 0, x + mark_s + gap + text_w, 0)

@@ -234,7 +234,7 @@ never replaced.
 
 **Deckhand, Arcadia and Solstice art:** their own Steam shortcuts get their own library art — portrait and wide
 capsules, hero banner and logo — painted in each app's colours (Deckhand's graphite "d." with the coral full stop,
-Arcadia's pastel mark, Solstice's ring, half sun and half moon, on night blue), rather than the
+Arcadia's pastel mark, Solstice's gold sun and silver crescent moon over its night horizon), rather than the
 generated art other programs use. Deckhand re-applies the art once after each update (adding its own shortcut back if it
 was removed) and whenever Arcadia or Solstice is set up or updated, replacing only images Deckhand wrote itself; art you
 or SteamGridDB added is never replaced.
