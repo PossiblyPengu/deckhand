@@ -32,7 +32,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          from PyQt6.QtGui import QGuiApplication
+          from PyQt6.QtGui import QColor, QGuiApplication, QImage, QPainter
           from deckhand import artwork, theme
           app = QGuiApplication([])
           theme.load_fonts()
@@ -41,6 +41,13 @@ jobs:
           for kind in artwork.STEAM_ART:
               image = artwork.render_app("solstice", kind)
               image.save(str(out / f"solstice-{kind or 'wide'}.png"), "PNG")
+          logo = artwork.render_app("solstice", "_logo")
+          dark = QImage(logo.width(), logo.height(), QImage.Format.Format_ARGB32)
+          dark.fill(QColor("#0e1220"))
+          painter = QPainter(dark)
+          painter.drawImage(0, 0, logo)
+          painter.end()
+          dark.save(str(out / "solstice-_logo-dark.png"), "PNG")
           PY
       - name: Commit the preview
         run: |

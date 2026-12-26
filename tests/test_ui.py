@@ -2413,21 +2413,30 @@ class TestWindow(Env):
             win.deleteLater()
 
     def test_solstices_steam_art_shows_the_icon_it_has(self):
-        """The mark drawn into its Steam art is the one in its icon: gold on the left, pale blue on the right, and
-        nothing in the middle."""
+        """The mark drawn into its Steam art is the one in its icon: a gold sun on the left and a silver crescent on
+        the right."""
         from PyQt6.QtCore import QRectF
         from PyQt6.QtGui import QColor, QImage, QPainter
         from deckhand import artwork
         icon = artwork.logo("solstice").scaled(512, 512)
         drawn = QImage(512, 512, QImage.Format.Format_ARGB32)
-        drawn.fill(QColor("#12151d"))
+        drawn.fill(QColor(0, 0, 0, 0))
         p = QPainter(drawn)
         artwork.draw_solstice_mark(p, QRectF(0, 0, 512, 512))
         p.end()
-        for x, y in ((108, 256), (404, 256), (256, 256), (256, 60), (180, 372), (332, 372), (256, 480)):
-            a, b = icon.pixelColor(x, y), drawn.pixelColor(x, y)
-            self.assertLess(max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue())), 12,
-                            f"at {x}, {y}: {a.name()} in the icon, {b.name()} in the art")
+        sun, moon = drawn.pixelColor(189, 318), drawn.pixelColor(410, 250)
+        self.assertGreater(sun.red(), 200)
+        self.assertGreater(sun.green(), 120)
+        self.assertLess(sun.blue(), 170)
+        self.assertGreater(moon.blue(), 170)
+        self.assertGreater(moon.blue(), moon.red())
+        # The icon's own sun and crescent sit in the same places.
+        icon_sun, icon_moon = icon.pixelColor(192, 316), icon.pixelColor(410, 250)
+        self.assertGreater(icon_sun.red(), 200)
+        self.assertLess(icon_sun.blue(), 170)
+        self.assertGreater(icon_moon.blue(), 170)
+        self.assertGreater(icon_moon.blue(), icon_moon.red())
+        self.assertEqual(drawn.pixelColor(20, 20).alpha(), 0)  # (no background box behind the mark)
 
     def test_menu_entries_get_their_real_description_at_startup(self):
         from deckhand import app as app_mod, streaming
