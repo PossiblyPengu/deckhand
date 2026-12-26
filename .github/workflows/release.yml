@@ -80,5 +80,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$RELEASE_VERSION" deckhand-linux-x86_64 deckhand-linux-x86_64.sha256 \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Deckhand $RELEASE_VERSION" --notes-file RELEASE_NOTES.md
+          if gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$RELEASE_VERSION was published by another run."
+            exit 0
+          fi
+          if ! gh release create "v$RELEASE_VERSION" deckhand-linux-x86_64 deckhand-linux-x86_64.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Deckhand $RELEASE_VERSION" --notes-file RELEASE_NOTES.md; then
+            # Two pushes of the same version can be publishing at the same time:
+            # the other run's release is as good as this one's.
+            gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1
+          fi
