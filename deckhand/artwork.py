@@ -13,8 +13,9 @@ import zlib
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
-from PyQt6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
                          QRadialGradient)
+from PyQt6.QtSvg import QSvgRenderer
 
 from . import core, theme
 
@@ -280,14 +281,14 @@ def logo_image(size: int = 256, background: bool = True) -> QImage:
 #
 # The three suite apps get a full art set in their own look, painted from the same shapes as their marks: Deckhand's
 # graphite tile with the warm-white "d.", coral full stop and Fraunces wordmark; Arcadia's lilac, deep ink "a." and
-# pink full stop; Solstice's night sky with its ring of sun and moon and Fraunces wordmark. Every other shortcut keeps
+# pink full stop; Solstice's night sky with its textured ring and spaced capitals. Every other shortcut keeps
 # the generated art from render().
 
 APP_ART_BG = {"deckhand": ("#23252b", "#0d0e11"), "arcadia": ("#d9cdf7", "#c0aeee"),
               "solstice": ("#1f2536", "#0b0d14")}
 ARCADIA_INK, ARCADIA_DOT = "#2b2238", "#f08fae"
 SOLSTICE_SUN, SOLSTICE_MOON, SOLSTICE_INK = "#ffb938", "#dbe4ff", "#f3f6fc"
-SOLSTICE_QUIET, SOLSTICE_MOON_LOW = "#c7d1ef", "#93a8e0"
+SOLSTICE_MOON_LOW = "#93a8e0"
 APP_ART_IDS = {"deckhand": "deckhand", "addon-arcadia": "arcadia", "addon-solstice": "solstice"}
 
 
@@ -300,19 +301,6 @@ def app_art_key(app_id: str) -> str:
 # ── Solstice's sky: the drawings shared by the mark and its Steam artwork ─────
 
 
-def _sparkle(p: QPainter, cx: float, cy: float, r: float, color: QColor) -> None:
-    path = QPainterPath(QPointF(cx, cy - r))
-    path.quadTo(QPointF(cx + r * 0.16, cy - r * 0.16), QPointF(cx + r, cy))
-    path.quadTo(QPointF(cx + r * 0.16, cy + r * 0.16), QPointF(cx, cy + r))
-    path.quadTo(QPointF(cx - r * 0.16, cy + r * 0.16), QPointF(cx - r, cy))
-    path.quadTo(QPointF(cx - r * 0.16, cy - r * 0.16), QPointF(cx, cy - r))
-    p.save()
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(color)
-    p.drawPath(path)
-    p.restore()
-
-
 def _solstice_sky(p: QPainter, w: int, h: int, horizon: float) -> None:
     """A night sky that warms into sunset at `horizon` (a fraction of the height)."""
     grad = QLinearGradient(0, 0, 0, h)
@@ -322,6 +310,16 @@ def _solstice_sky(p: QPainter, w: int, h: int, horizon: float) -> None:
         grad.setColorAt(at, QColor(color))
     p.save()
     p.fillRect(0, 0, w, h, grad)
+    # A translucent curtain of fine strokes follows the same curve on each cover.
+    for i in range(72):
+        t = i / 72
+        line = QPainterPath(QPointF(-w * 0.08, h * (0.32 + t * 0.26)))
+        line.cubicTo(w * 0.20, -h * 0.24, w * 0.66, h * (0.74 - t * 0.30), w * 1.1, -h * 0.09)
+        light = QLinearGradient(0, 0, w, 0)
+        light.setColorAt(0, QColor(255, 141, 62, 36))
+        light.setColorAt(0.43, QColor(154, 111, 252, 5))
+        light.setColorAt(1, QColor(82, 209, 255, 48))
+        p.strokePath(line, QPen(QBrush(light), 0.6 + t))
     p.restore()
 
 
@@ -335,13 +333,9 @@ def _solstice_stars(p: QPainter, w: int, h: int, seed: int, top: float = 0.68) -
         r = max(0.7, s * rng.uniform(0.0008, 0.0026))
         c = QColor("#e8eeff")
         c.setAlpha(rng.randint(45, 190))
-        roll = rng.random()
-        if roll < 0.08:
-            _sparkle(p, x, y, r * 4.2, c)
-        else:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(c)
-            p.drawEllipse(QPointF(x, y), r, r)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(QPointF(x, y), r, r)
     p.restore()
 
 
@@ -443,74 +437,18 @@ def _solstice_moon(p: QPainter, cx: float, cy: float, r: float) -> None:
     p.restore()
 
 
+@functools.lru_cache(maxsize=1)
+def _solstice_ring() -> QByteArray:
+    # Only the shortcut uses the midnight tile. Steam's mark floats over the landscape.
+    svg = (core.LOGOS / "solstice.svg").read_bytes()
+    return QByteArray(b"\n".join(line for line in svg.splitlines() if b'<rect ' not in line))
+
+
 def draw_solstice_mark(p: QPainter, r: QRectF) -> None:
-    """Solstice's ring mark: a gold sun half and a silver moon half in one ring, with tapered sun rays."""
+    """Render the shared textured Solstice mark from its SVG master."""
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    s = min(r.width(), r.height())
-    u = s / 512.0
-    x0 = r.x() + (r.width() - s) / 2
-    y0 = r.y() + (r.height() - s) / 2
-
-    def at(x: float, y: float) -> QPointF:
-        return QPointF(x0 + x * u, y0 + y * u)
-
-    center = at(256, 256)
-    rays = ((96, 28), (124, 36), (152, 42), (180, 48), (208, 42), (236, 36), (264, 28))
-    for i, (deg, length) in enumerate(rays):
-        p.save()
-        p.translate(center)
-        p.rotate(deg)
-        r0 = 188.0 * u
-        tip = (188.0 + length) * u
-        half = (7.5 if length <= 30 else 8.7) * u
-        span = tip - r0
-        path = QPainterPath(QPointF(r0, -half))
-        path.cubicTo(QPointF(r0 + span * 0.36, -half * 0.9), QPointF(r0 + span * 0.74, -half * 0.35),
-                     QPointF(tip, 0))
-        path.cubicTo(QPointF(r0 + span * 0.74, half * 0.35), QPointF(r0 + span * 0.36, half * 0.9),
-                     QPointF(r0, half))
-        path.closeSubpath()
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#ffc44d") if i % 2 == 0 else QColor("#ffd166"))
-        p.drawPath(path)
-        p.restore()
-    outer = QPainterPath()
-    outer.addEllipse(center, 172 * u, 172 * u)
-    inner_rect = QRectF(x0 + 130 * u, y0 + 130 * u, 252 * u, 252 * u)
-    outer_rect = QRectF(x0 + 84 * u, y0 + 84 * u, 344 * u, 344 * u)
-    # The sun half is traced with two arcs rather than cut from the ring with intersected(): a boolean cut at the
-    # center line leaves a hairline down the middle of the hole in the Steam art's sizes.
-    sun_half = QPainterPath()
-    sun_half.arcMoveTo(outer_rect, 90)
-    sun_half.arcTo(outer_rect, 90, 180)
-    sun_half.arcTo(inner_rect, 270, -180)
-    sun_half.closeSubpath()
-    cut = QPainterPath()
-    cut.addEllipse(at(66, 256), 256.29 * u, 256.29 * u)
-    moon_crescent = outer.subtracted(cut)
-    sun_grad = QLinearGradient(at(80, 80), at(256, 432))
-    for offset, color in ((0.0, "#fff0b0"), (0.28, "#ffd463"), (0.62, SOLSTICE_SUN), (1.0, "#ef862d")):
-        sun_grad.setColorAt(offset, QColor(color))
-    moon_grad = QLinearGradient(at(256, 80), at(432, 432))
-    for offset, color in ((0.0, "#ffffff"), (0.45, "#dce5ff"), (0.8, "#b7c8ee"), (1.0, "#93a7dc")):
-        moon_grad.setColorAt(offset, QColor(color))
-    p.fillPath(sun_half, sun_grad)
-    p.fillPath(moon_crescent, moon_grad)
-    p.save()
-    p.setClipPath(moon_crescent)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(95, 119, 184, 34))
-    for cx, cy, radius in ((386, 208, 13), (410, 286, 9), (372, 340, 10)):
-        p.drawEllipse(at(cx, cy), radius * u, radius * u)
-    p.restore()
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(255, 255, 255, 190), max(1.0, 6.5 * u)))
-    p.drawEllipse(center, 172 * u, 172 * u)
-    p.setPen(QPen(QColor(5, 8, 16, 115), max(0.8, 5.0 * u)))
-    p.drawArc(inner_rect, 90 * 16, 180 * 16)
-    cut_rect = QRectF(x0 - 190.29 * u, y0 - 0.29 * u, 512.58 * u, 512.58 * u)
-    p.drawArc(cut_rect, round(-42.2 * 16), round(84.4 * 16))
+    QSvgRenderer(_solstice_ring()).render(p, r)
     p.restore()
 
 
@@ -529,7 +467,21 @@ def _smooth_path(points: list[QPointF]) -> QPainterPath:
 
 def _solstice_ridge(p: QPainter, w: int, h: int, anchors: list[tuple[float, float]],
                     top: str, bottom: str, rim: str = "", rim_alpha: int = 70) -> None:
-    points = [QPointF(x * w, y * h) for x, y in anchors]
+    # Subdivide each slope with the same seed on every refresh, so the rock
+    # texture is stable when Deckhand compares an installed image to its own.
+    rng = random.Random(top)
+    points = [QPointF(anchors[0][0] * w, anchors[0][1] * h)]
+
+    def slope(a: QPointF, b: QPointF, roughness: float) -> None:
+        if b.x() - a.x() <= 5:
+            points.append(b)
+            return
+        mid = (a + b) * 0.5 + QPointF(0, rng.uniform(-roughness, roughness))
+        slope(a, mid, roughness * 0.63)
+        slope(mid, b, roughness * 0.63)
+
+    for x, y in anchors[1:]:
+        slope(points[-1], QPointF(x * w, y * h), h * 0.009)
     crest = _smooth_path(points)
     area = QPainterPath(crest)
     area.lineTo(w, h)
@@ -576,7 +528,7 @@ def _solstice_pines(p: QPainter, w: int, h: int, anchors: list[tuple[float, floa
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(color))
     for xf, size in trees:
-        _solstice_pine(p, xf * w, crest_y(xf) * h + h * 0.006, size * h)
+        _solstice_pine(p, xf * w, crest_y(xf) * h + h * 0.035, size * h)
     p.restore()
 
 
@@ -734,12 +686,13 @@ def _arcadia_art(p: QPainter, kind: str, w: int, h: int) -> None:
 def _solstice_portrait(p: QPainter, w: int, h: int) -> None:
     horizon = 0.70
     _solstice_sky(p, w, h, horizon)
-    _glow(p, w, h, w * 0.28, h * 0.42, w * 0.48, SOLSTICE_SUN, 34)
+    _glow(p, w, h, w * 0.26, h * 0.31, w * 0.48, SOLSTICE_SUN, 52)
     _glow(p, w, h, w * 0.72, h * 0.38, w * 0.48, SOLSTICE_MOON, 32)
     _solstice_stars(p, w, h, 11, top=0.66)
-    draw_solstice_mark(p, QRectF(w * 0.075, h * 0.225, w * 0.85, w * 0.85))
+    draw_solstice_mark(p, QRectF(0, h * 0.37 - w / 2, w, w))
     _glow(p, w, h, w * 0.40, h * horizon, w * 0.68, "#ff8f45", 55)
-    back = [(0, 0.706), (0.14, 0.688), (0.32, 0.700), (0.52, 0.684), (0.72, 0.698), (0.88, 0.686), (1, 0.694)]
+    back = [(0, 0.58), (0.12, 0.62), (0.20, 0.59), (0.36, 0.67), (0.52, 0.70), (0.70, 0.65),
+            (0.84, 0.57), (0.90, 0.60), (1, 0.54)]
     _solstice_ridge(p, w, h, back, "#16204a", "#0d1430", rim="#ffb667", rim_alpha=70)
     _solstice_pines(p, w, h, back, [(0.08, 0.045), (0.14, 0.065), (0.20, 0.038), (0.84, 0.05), (0.90, 0.07)],
                     "#0a1226")
@@ -747,9 +700,7 @@ def _solstice_portrait(p: QPainter, w: int, h: int) -> None:
     _solstice_ridge(p, w, h, front, "#0c1229", "#050811")
     _solstice_pines(p, w, h, front, [(0.07, 0.075), (0.16, 0.05), (0.88, 0.08), (0.94, 0.055)], "#040812")
     _solstice_vignette(p, w, h)
-    _sparkle(p, w * 0.50, h * 0.786, w * 0.018, QColor(SOLSTICE_SUN))
-    _wordmark(p, QRectF(w * 0.08, h * 0.798, w * 0.84, h * 0.12), "Solstice", 100, SOLSTICE_INK, shadow=True)
-    _tagline(p, QRectF(w * 0.10, h * 0.922, w * 0.80, h * 0.035), "STREAM YOUR PC GAMES", 21, SOLSTICE_QUIET)
+    _tagline(p, QRectF(w * 0.075, h * 0.79, w * 0.85, h * 0.13), "SOLSTICE", 94, SOLSTICE_INK, 0.12)
 
 
 def _solstice_wide(p: QPainter, w: int, h: int) -> None:
@@ -761,7 +712,8 @@ def _solstice_wide(p: QPainter, w: int, h: int) -> None:
     size = h * 0.94
     draw_solstice_mark(p, QRectF(w * 0.22 - size / 2, h * 0.46 - size / 2, size, size))
     _glow(p, w, h, w * 0.22, h * horizon, w * 0.36, "#ff8f45", 55)
-    back = [(0, 0.79), (0.20, 0.765), (0.45, 0.780), (0.70, 0.762), (0.88, 0.776), (1, 0.766)]
+    back = [(0, 0.61), (0.11, 0.71), (0.20, 0.79), (0.36, 0.74), (0.48, 0.62), (0.56, 0.72),
+            (0.67, 0.78), (0.81, 0.64), (0.86, 0.69), (0.96, 0.57), (1, 0.63)]
     _solstice_ridge(p, w, h, back, "#16204a", "#0d1430", rim="#ffb667", rim_alpha=65)
     _solstice_pines(p, w, h, back, [(0.05, 0.085), (0.10, 0.115), (0.16, 0.075), (0.83, 0.08), (0.90, 0.11)],
                     "#0a1226")
@@ -769,24 +721,32 @@ def _solstice_wide(p: QPainter, w: int, h: int) -> None:
     _solstice_ridge(p, w, h, front, "#0c1229", "#050811")
     _solstice_pines(p, w, h, front, [(0.04, 0.11), (0.13, 0.075), (0.92, 0.115)], "#040812")
     _solstice_vignette(p, w, h)
-    _wordmark(p, QRectF(w * 0.43, h * 0.175, w * 0.52, h * 0.46), "Solstice", 132, SOLSTICE_INK, shadow=True)
-    _sparkle(p, w * 0.69, h * 0.655, h * 0.022, QColor(SOLSTICE_SUN))
-    _tagline(p, QRectF(w * 0.43, h * 0.69, w * 0.52, h * 0.075), "STREAM YOUR PC GAMES", 24, SOLSTICE_QUIET)
+    _tagline(p, QRectF(w * 0.42, h * 0.29, w * 0.53, h * 0.30), "SOLSTICE", 98, SOLSTICE_INK, 0.12)
 
 
 def _solstice_hero(p: QPainter, w: int, h: int) -> None:
     horizon = 0.77
     _solstice_sky(p, w, h, horizon)
     _solstice_band(p, w, h)
-    _glow(p, w, h, w * 0.675, h * 0.70, h * 0.95, "#ff9443", 58)
+    _glow(p, w, h, w * 0.675, h * 0.70, h * 0.95, "#ff9443", 100)
+    # Thin tinted cloud bands catch the last light above the distant peaks.
+    rng = random.Random(37)
+    for _ in range(85):
+        x = rng.uniform(-0.1, 1.0) * w
+        y = rng.uniform(0.40, 0.74) * h
+        length = rng.uniform(0.015, 0.21) * w
+        cloud = QPainterPath(QPointF(x, y))
+        cloud.quadTo(x + length * 0.35, y - rng.uniform(2, 19), x + length, y - 4)
+        cloud.quadTo(x + length * 0.55, y + 2, x, y)
+        p.fillPath(cloud, QColor(255, 168, 131, rng.randint(6, 32)))
     _glow(p, w, h, w * 0.235, h * 0.30, h * 0.65, "#9db8ff", 38)
     _solstice_stars(p, w, h, 37, top=0.72)
     _solstice_moon(p, w * 0.235, h * 0.275, h * 0.245)
     sun_cx, sun_cy, sun_r = w * 0.675, h * 0.74, h * 0.285
     _solstice_sun(p, sun_cx, sun_cy, sun_r, rays=[20, 42, 64, 86, 108, 130, 150, 170], ray_len=0.36, ray_in=1.16)
     _glow(p, w, h, sun_cx, h * horizon, w * 0.34, "#ff8f45", 60)
-    far = [(0, 0.79), (0.12, 0.765), (0.26, 0.782), (0.42, 0.758), (0.58, 0.780), (0.74, 0.756), (0.88, 0.776),
-           (1, 0.764)]
+    far = [(0, 0.51), (0.09, 0.65), (0.16, 0.57), (0.25, 0.74), (0.37, 0.52), (0.41, 0.60),
+           (0.44, 0.55), (0.56, 0.72), (0.68, 0.77), (0.76, 0.68), (0.85, 0.48), (0.92, 0.61), (1, 0.44)]
     _solstice_ridge(p, w, h, far, "#1a2452", "#0e1533", rim="#ffc07a", rim_alpha=60)
     _solstice_pines(p, w, h, far, [(0.06, 0.055), (0.10, 0.075), (0.15, 0.05), (0.51, 0.05), (0.56, 0.07),
                                    (0.62, 0.045), (0.90, 0.06), (0.95, 0.045)], "#0b1228")
@@ -802,13 +762,14 @@ def _solstice_hero(p: QPainter, w: int, h: int) -> None:
 def _solstice_logo(p: QPainter, w: int, h: int) -> None:
     px = int(h * 0.42)
     while True:
-        f = QFont(theme.TITLE_FONT)
-        f.setWeight(QFont.Weight.DemiBold)
+        f = QFont(theme.BODY_FONT)
+        f.setBold(True)
         f.setPixelSize(px)
+        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, px * 0.12)
         fm = QFontMetricsF(f)
-        text_w = fm.horizontalAdvance("Solstice")
-        mark_s = px * 1.55
-        gap = px * 0.2
+        text_w = fm.horizontalAdvance("SOLSTICE")
+        mark_s = px * 2.05
+        gap = px * 0.08
         total = mark_s + gap + text_w
         if total <= w * 0.86 or px <= 24:
             break
@@ -818,7 +779,7 @@ def _solstice_logo(p: QPainter, w: int, h: int) -> None:
     draw_solstice_mark(p, QRectF(x, cy - mark_s * 0.5, mark_s, mark_s))
     baseline = cy + (fm.ascent() - fm.descent()) / 2
     path = QPainterPath()
-    path.addText(QPointF(x + mark_s + gap, baseline), f, "Solstice")
+    path.addText(QPointF(x + mark_s + gap, baseline), f, "SOLSTICE")
     grad = QLinearGradient(x + mark_s + gap, 0, x + mark_s + gap + text_w, 0)
     grad.setColorAt(0, QColor("#ffffff"))
     grad.setColorAt(0.55, QColor(SOLSTICE_INK))
@@ -828,7 +789,6 @@ def _solstice_logo(p: QPainter, w: int, h: int) -> None:
     p.fillPath(path, QColor(3, 6, 16, 95))
     p.restore()
     p.fillPath(path, grad)
-    _sparkle(p, x + mark_s + gap + text_w + px * 0.14, cy - px * 0.36, px * 0.09, QColor(SOLSTICE_SUN))
 
 
 def _solstice_art(p: QPainter, kind: str, w: int, h: int) -> None:

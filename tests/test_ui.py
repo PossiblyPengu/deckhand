@@ -2444,7 +2444,7 @@ class TestWindow(Env):
         # The Steam art's own sizes show an empty middle too: no gold hairline down the center of the ring.
         def gold(c):
             return c.red() > 170 and c.green() > 110 and c.blue() < 130
-        for kind, cx, cy in (("p", 300, 458), ("", 202, 198)):
+        for kind, cx, cy in (("p", 300, 333), ("", 202, 198)):
             art = artwork.render_app("solstice", kind)
             for dy in (-60, -30, 0, 30, 60):
                 self.assertFalse(gold(art.pixelColor(cx, cy + dy)), f"center line in {kind!r} at y={cy + dy}")

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="night" cx="40%" cy="22%" r="85%">
+      <stop stop-color="#232c50"/>
+      <stop offset="1" stop-color="#06091a"/>
+    </radialGradient>
+    <linearGradient id="day" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#fff3a0"/>
+      <stop offset="0.48" stop-color="#ffb52e"/>
+      <stop offset="1" stop-color="#ff5826"/>
+    </linearGradient>
+    <linearGradient id="moon" x1="0.8" y1="1" x2="0.3" y2="0">
+      <stop stop-color="#f8ffff"/>
+      <stop offset="0.55" stop-color="#b3dcff"/>
+      <stop offset="1" stop-color="#667bff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#night)"/>
+  <path fill="url(#day)" d="M338 94 A182 182 0 0 0 131 388 C128 240 202 141 338 94Z"/>
+  <path fill="url(#moon)" d="M174 418 A182 182 0 0 0 381 124 C384 272 310 371 174 418Z"/>
+  <!-- Layered solar filaments and a polished outer lip. -->
+  <path fill="#ff6020" opacity="0.37" d="M131 388 C128 240 202 141 338 94 C195 113 77 224 131 388Z"/>
+  <path fill="#fff6bd" opacity="0.5" d="M80 272 C69 149 196 41 338 94 C195 55 92 171 80 272Z"/>
+  <path fill="none" stroke="#fff6c0" stroke-linecap="round" d="M95 221 Q126 114 249 89 M98 288 Q93 218 159 154 M116 317 Q111 213 208 152 M168 160 Q220 109 292 99" opacity="0.58" stroke-width="1.8"/>
+  <path fill="#fff4af" opacity="0.6" d="M112 302 Q108 186 243 123 Q112 193 112 302Z"/>
+  <!-- Recessed lunar basins and a band of reflected light. -->
+  <path fill="#6075de" opacity="0.36" d="M381 124 C384 272 310 371 174 418 C321 392 427 274 381 124Z"/>
+  <path fill="#fff" opacity="0.68" d="M432 240 C443 363 316 471 174 418 C317 457 420 341 432 240Z"/>
+  <g fill="#546ec6" fill-opacity="0.28" stroke="#eefaff" stroke-opacity="0.55" stroke-width="1.5">
+    <circle cx="397" cy="242" r="14"/><circle cx="415" cy="258" r="4"/>
+    <circle cx="401" cy="210" r="5"/><circle cx="379" cy="283" r="7"/>
+    <circle cx="391" cy="293" r="3"/><circle cx="354" cy="338" r="18"/>
+    <circle cx="332" cy="352" r="5"/><circle cx="367" cy="309" r="3"/>
+    <circle cx="310" cy="389" r="8"/><circle cx="295" cy="395" r="3"/>
+  </g>
+</svg>
