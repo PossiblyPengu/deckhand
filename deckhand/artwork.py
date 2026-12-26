@@ -506,15 +506,9 @@ def draw_solstice_mark(p: QPainter, r: QRectF) -> None:
     p.drawEllipse(center, 172 * u, 172 * u)
     p.setPen(QPen(QColor(5, 8, 16, 115), max(0.8, 5.0 * u)))
     inner_rect = QRectF(x0 + 130 * u, y0 + 130 * u, 252 * u, 252 * u)
-    inner_arc = QPainterPath()
-    inner_arc.arcMoveTo(inner_rect, 90)
-    inner_arc.arcTo(inner_rect, 90, 180)
-    p.drawPath(inner_arc)
+    p.drawArc(inner_rect, 90 * 16, 180 * 16)
     cut_rect = QRectF(x0 - 190.29 * u, y0 - 0.29 * u, 512.58 * u, 512.58 * u)
-    cut_arc = QPainterPath()
-    cut_arc.arcMoveTo(cut_rect, -42.2)
-    cut_arc.arcTo(cut_rect, -42.2, 84.4)
-    p.drawPath(cut_arc)
+    p.drawArc(cut_rect, round(-42.2 * 16), round(84.4 * 16))
     p.restore()
 
 

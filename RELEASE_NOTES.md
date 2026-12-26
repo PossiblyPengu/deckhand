@@ -1,3 +1,3 @@
-Solstice's ring logo now shows its moonlight side as a true crescent moon: a gold sun half with tapered rays meets a silver crescent in one glowing ring, on a deep midnight tile. It is the app icon on the Deck and PC, in the app menu, and drawn into Solstice's Steam library art.
+The Solstice Steam art and logo no longer show a thin line down the middle of the ring — the gold sun half and the crescent moon sit cleanly apart in every size.
 
-Deckhand redraws Solstice's Steam shortcut with the crescent ring in its portrait cover, wide cover, hero banner and logo, and uses the new icon in your app menu and Steam library. ☰ Menu → Refresh app art writes it again if it goes missing or is replaced. The updated icon is picked up for a Solstice already installed too.
+Deckhand redraws Solstice's Steam shortcut with the crescent ring in its portrait cover, wide cover, hero banner and logo, and uses the ring icon in your app menu and Steam library. ☰ Menu → Refresh app art writes it again if it goes missing or is replaced. The updated icon is picked up for a Solstice already installed too.

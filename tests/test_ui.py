@@ -2437,7 +2437,8 @@ class TestWindow(Env):
         self.assertGreater(icon_moon.blue(), 170)
         self.assertGreater(icon_moon.blue(), icon_moon.red())
         self.assertLess(icon.pixelColor(256, 256).lightness(), 80)
-        self.assertEqual(drawn.pixelColor(256, 256).alpha(), 0)  # (the hole stays empty)
+        for y in (150, 256, 360):
+            self.assertEqual(drawn.pixelColor(256, y).alpha(), 0, f"no center line at y={y}")
         self.assertEqual(drawn.pixelColor(20, 20).alpha(), 0)  # (no background box behind the mark)
 
     def test_menu_entries_get_their_real_description_at_startup(self):
