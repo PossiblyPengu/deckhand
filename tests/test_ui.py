@@ -2441,6 +2441,14 @@ class TestWindow(Env):
             self.assertEqual(drawn.pixelColor(256, y).alpha(), 0, f"no center line at y={y}")
         self.assertEqual(drawn.pixelColor(20, 20).alpha(), 0)  # (no background box behind the mark)
 
+        # The Steam art's own sizes show an empty middle too: no gold hairline down the center of the ring.
+        def gold(c):
+            return c.red() > 170 and c.green() > 110 and c.blue() < 130
+        for kind, cx, cy in (("p", 300, 458), ("", 202, 198)):
+            art = artwork.render_app("solstice", kind)
+            for dy in (-60, -30, 0, 30, 60):
+                self.assertFalse(gold(art.pixelColor(cx, cy + dy)), f"center line in {kind!r} at y={cy + dy}")
+
     def test_menu_entries_get_their_real_description_at_startup(self):
         from deckhand import app as app_mod, streaming
         svc = streaming.service("amazon-luna")  # a browser service: Deckhand's own entry stays

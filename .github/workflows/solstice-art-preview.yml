@@ -60,6 +60,8 @@ jobs:
           wide = artwork.render_app("solstice", "")
           print("wide row 198:", [(x, wide.pixelColor(x, 198).name()) for x in range(196, 210)])
           print("wide col 202:", [(y, wide.pixelColor(202, y).name()) for y in range(100, 300, 20)])
+          portrait = artwork.render_app("solstice", "p")
+          print("portrait row 458:", [(x, portrait.pixelColor(x, 458).name()) for x in range(294, 307)])
           PY
       - name: Commit the preview
         run: |
