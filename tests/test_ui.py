@@ -2413,8 +2413,8 @@ class TestWindow(Env):
             win.deleteLater()
 
     def test_solstices_steam_art_shows_the_icon_it_has(self):
-        """The mark drawn into its Steam art is the one in its icon: a gold sun on the left and a silver crescent on
-        the right."""
+        """The ring drawn into its Steam art is the one in its icon: gold on the left, silver on the right, and an
+        empty middle."""
         from PyQt6.QtCore import QRectF
         from PyQt6.QtGui import QColor, QImage, QPainter
         from deckhand import artwork
@@ -2424,18 +2424,20 @@ class TestWindow(Env):
         p = QPainter(drawn)
         artwork.draw_solstice_mark(p, QRectF(0, 0, 512, 512))
         p.end()
-        sun, moon = drawn.pixelColor(189, 318), drawn.pixelColor(410, 250)
+        sun, moon = drawn.pixelColor(107, 256), drawn.pixelColor(405, 256)
         self.assertGreater(sun.red(), 200)
         self.assertGreater(sun.green(), 120)
         self.assertLess(sun.blue(), 170)
         self.assertGreater(moon.blue(), 170)
         self.assertGreater(moon.blue(), moon.red())
-        # The icon's own sun and crescent sit in the same places.
-        icon_sun, icon_moon = icon.pixelColor(192, 316), icon.pixelColor(410, 250)
+        # The icon's own ring halves sit in the same places.
+        icon_sun, icon_moon = icon.pixelColor(107, 256), icon.pixelColor(405, 256)
         self.assertGreater(icon_sun.red(), 200)
         self.assertLess(icon_sun.blue(), 170)
         self.assertGreater(icon_moon.blue(), 170)
         self.assertGreater(icon_moon.blue(), icon_moon.red())
+        self.assertLess(icon.pixelColor(256, 256).lightness(), 80)
+        self.assertEqual(drawn.pixelColor(256, 256).alpha(), 0)  # (the hole stays empty)
         self.assertEqual(drawn.pixelColor(20, 20).alpha(), 0)  # (no background box behind the mark)
 
     def test_menu_entries_get_their_real_description_at_startup(self):

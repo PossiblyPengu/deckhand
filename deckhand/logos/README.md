@@ -21,5 +21,5 @@ Where each one comes from (256 px at most; square ones had their corners rounded
 | `rockstar` | Rockstar Games' own site icon (rockstargames.com) |
 | `decky` | The projects' own logos (their GitHub organisations' pictures) |
 | `nexus` | Nexus Launcher's own icon (`assets/icon.png` in its repository, MIT licence) |
-| `solstice` | Solstice's own icon (a gold sun and silver crescent moon over its night horizon), `app/build/icon.png` in the Solstice project |
+| `solstice` | Solstice's own icon (its ring of the gold sun and silver moon), `app/build/icon.png` in the Solstice project |
 | `ge-proton` | GE-Proton has no logo of its own: a tile with its name, drawn for Deckhand |
