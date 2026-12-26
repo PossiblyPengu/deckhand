@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - deckhand/artwork.py
+      - .github/workflows/solstice-art-preview.yml
   workflow_dispatch:
 
 permissions:
@@ -55,6 +56,10 @@ jobs:
           artwork.draw_solstice_mark(painter, QRectF(0, 0, 512, 512))
           painter.end()
           print("center column alpha:", [mark.pixelColor(256, y).alpha() for y in range(140, 372, 20)])
+          print("mark row alpha:", [(x, mark.pixelColor(x, 256).alpha()) for x in range(250, 263)])
+          wide = artwork.render_app("solstice", "")
+          print("wide row 198:", [(x, wide.pixelColor(x, 198).name()) for x in range(196, 210)])
+          print("wide col 202:", [(y, wide.pixelColor(202, y).name()) for y in range(100, 300, 20)])
           PY
       - name: Commit the preview
         run: |
