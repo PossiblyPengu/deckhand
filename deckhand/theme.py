@@ -82,7 +82,7 @@ QPushButton#flat {{ background: transparent; border-color: transparent; color: {
 QPushButton:focus, QPushButton#main:focus, QPushButton#primary:focus, QPushButton#flat:focus, QPushButton#small:focus, QPushButton#key:focus,
 QPushButton#key:checked:focus {{ background: {ACCENT}; border-color: {ON_ACCENT}; color: {ON_ACCENT}; }}
 QPushButton#danger:focus {{ background: {DANGER}; border-color: {ON_ACCENT}; color: {ON_ACCENT if SCHEME == "dusk" else "#ffffff"}; }}
-QPushButton#play:focus {{ background: {GREEN_HI}; border-color: {TEXT}; color: {ON_GREEN}; }}
+QPushButton#play:focus {{ background: {GREEN_HI}; border-color: {ON_GREEN}; color: {ON_GREEN}; }}
 
 QListWidget {{
   background: {BG_RAISED}; border: 2px solid {LINE}; border-radius: 22px; padding: 8px; outline: none;
