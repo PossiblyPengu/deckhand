@@ -425,7 +425,7 @@ class Pill(Pressable):
         focused = self.hasFocus()
         fill = (theme.ACCENT if focused else theme.PILL if self.on else theme.SURFACE_HI if self.underMouse()
                 else "" if self.quiet else theme.BG_RAISED)
-        p.setPen(QPen(QColor(theme.TEXT), 3) if focused else Qt.PenStyle.NoPen)
+        p.setPen(QPen(QColor(theme.ON_ACCENT), 3) if focused else Qt.PenStyle.NoPen)
         p.setBrush(QColor(fill) if fill else Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         ink = QColor(theme.ON_ACCENT if focused else theme.ON_PILL if self.on else theme.TEXT_DIM)

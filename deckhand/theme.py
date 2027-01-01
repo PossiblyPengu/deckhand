@@ -80,8 +80,8 @@ QPushButton#flat {{ background: transparent; border-color: transparent; color: {
 /* Where the controller is: the one solid accent button on screen, with a ring. The suggested button (#primary) is a
    soft tint with an accent outline until the controller is on it, so the two are never mistaken for each other. */
 QPushButton:focus, QPushButton#main:focus, QPushButton#primary:focus, QPushButton#flat:focus, QPushButton#small:focus, QPushButton#key:focus,
-QPushButton#key:checked:focus {{ background: {ACCENT}; border-color: {TEXT}; color: {ON_ACCENT}; }}
-QPushButton#danger:focus {{ background: {DANGER}; border-color: {TEXT}; color: {ON_ACCENT if SCHEME == "dusk" else "#ffffff"}; }}
+QPushButton#key:checked:focus {{ background: {ACCENT}; border-color: {ON_ACCENT}; color: {ON_ACCENT}; }}
+QPushButton#danger:focus {{ background: {DANGER}; border-color: {ON_ACCENT}; color: {ON_ACCENT if SCHEME == "dusk" else "#ffffff"}; }}
 QPushButton#play:focus {{ background: {GREEN_HI}; border-color: {TEXT}; color: {ON_GREEN}; }}
 
 QListWidget {{
