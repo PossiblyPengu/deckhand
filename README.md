@@ -10,7 +10,7 @@ Deckhand is an installer, not a launcher: once something is installed you play i
 2. Click through the installer as usual.
 3. Done: the program is in your Steam library, with its icon and library artwork.
 
-Built for the Deck: three tabs, **Home · Get apps · My apps**, that **L1/R1** switch between from anywhere, and a page for every app with the button you most likely want already selected. Full controller support (D-pad/stick to move, **A** select, **B** back, **X** search or browse, **☰** menu, **L2/R2** to jump a screenful), big touch targets, button hints along the bottom, and full screen in Game Mode. It shares its look with its sister app [Arcadia](https://github.com/PossiblyPengu/arcadia) (`DESIGN.md`: soft pastels, rounded cards and pill buttons, Nunito and Fraunces). Dusk, the dark scheme, is the default; **☰ Menu → Light look** switches to Cloud.
+Built for the Deck: three tabs, **Home · Get apps · My apps**, that **L1/R1** switch between from anywhere, and a page for every app with the button you most likely want already selected. Full controller support (D-pad/stick to move, **A** select, **B** back, **X** search or browse, **☰** menu, **L2/R2** to jump a screenful), big touch targets, button hints along the bottom, and full screen in Game Mode. It shares its layout, look and design language with its sister app [Arcadia](https://github.com/PossiblyPengu/arcadia) (`DESIGN.md`: cloud and dusk pastels, rounded cards and pill buttons, Fraunces and Nunito); **Cloud** is the default, and **☰ Menu → Dark look** switches to Dusk.
 
 ## The three tabs
 

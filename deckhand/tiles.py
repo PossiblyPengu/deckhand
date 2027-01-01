@@ -123,8 +123,8 @@ class AppTile(Pressable):
         focused, d = self.hasFocus(), self.data
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         p.setPen(QPen(QColor(theme.ACCENT), 4) if focused else Qt.PenStyle.NoPen)
-        p.setBrush(QColor(theme.ACCENT_SOFT if focused else theme.SURFACE if self.underMouse() else theme.BG_RAISED))
-        p.drawRoundedRect(r, 22, 22)
+        p.setBrush(QColor(theme.ACCENT_SOFT if focused else theme.BG_RAISED if not self.underMouse() else theme.SURFACE))
+        p.drawRoundedRect(r, 26, 26)
 
         art = QRectF(r.x() + self.PAD - 2, r.y() + self.PAD - 2, self.PICTURE, self.PICTURE)
         picture = self._picture()
@@ -377,11 +377,25 @@ class Pill(Pressable):
         super().__init__(slot)
         self.text_, self.count, self.on, self.quiet = text, 0, False, quiet
         self._size, self._pad = size, pad
+        self.glyph, self.chip = "", ("", "")
         self.setFixedHeight(height)
         self._fit()
 
+    def set_icon(self, glyph: str, chip: tuple[str, str]) -> None:
+        """A pastel chip with a glyph before the words, as Arcadia's settings rail has."""
+        self.glyph, self.chip = glyph, chip
+        self._fit()
+
+    def _chip_size(self) -> int:
+        return self.height() - 16
+
     def _fit(self) -> None:
-        w = QFontMetrics(font(self._size, True)).horizontalAdvance(self.text_) + 2 * self._pad + 2
+        text_w = QFontMetrics(font(self._size, True)).horizontalAdvance(self.text_)
+        if self.glyph:
+            chip = self._chip_size()
+            w = 5 + chip + 10 + text_w + self._pad + 2
+        else:
+            w = text_w + 2 * self._pad + 2
         self.setFixedWidth(w + (self._count_width() + 8 if self.count else 0))
         self.setAccessibleName(f"{self.text_}, {self.count}" if self.count else self.text_)
         self.update()
@@ -409,15 +423,24 @@ class Pill(Pressable):
         p.setRenderHints(HINTS)
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         focused = self.hasFocus()
-        fill = (theme.ACCENT if focused else theme.SURFACE if self.on else theme.SURFACE_HI if self.underMouse()
+        fill = (theme.ACCENT if focused else theme.PILL if self.on else theme.SURFACE_HI if self.underMouse()
                 else "" if self.quiet else theme.BG_RAISED)
         p.setPen(QPen(QColor(theme.TEXT), 3) if focused else Qt.PenStyle.NoPen)
         p.setBrush(QColor(fill) if fill else Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        ink = QColor(theme.ON_ACCENT if focused else theme.TEXT if self.on else theme.TEXT_DIM)
+        ink = QColor(theme.ON_ACCENT if focused else theme.ON_PILL if self.on else theme.TEXT_DIM)
+        x = self._pad
+        if self.glyph:
+            cs = self._chip_size()
+            box = QRectF(r.x() + 5, r.center().y() - cs / 2, cs, cs)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.chip[0]))
+            p.drawRoundedRect(box, cs * 0.30, cs * 0.30)
+            draw_glyph(p, box.adjusted(cs * 0.24, cs * 0.24, -cs * 0.24, -cs * 0.24), self.glyph, QColor(self.chip[1]))
+            x = box.right() + 10
         p.setFont(font(self._size, True))
         p.setPen(ink)
-        p.drawText(QRectF(self._pad, 0, self.width() - 2 * self._pad + 2, self.height()), LEFT, self.text_)
+        p.drawText(QRectF(x, 0, self.width() - x - self._pad + 2, self.height()), LEFT, self.text_)
         if self.count:
             w = self._count_width()
             box = QRectF(self.width() - self._pad - w + 4, (self.height() - 22) / 2, w, 22)
@@ -480,10 +503,10 @@ class KeyCap(Pressable):
 
 
 class TopBar(QWidget):
-    """Where you are, on every page: the tabs, or the way back from an app's page. On the right the room left on the
-    Deck, or what is being set up."""
+    """Where you are, on every page: the wordmark, the tabs, or the way back from an app's page. On the right the
+    room left on the Deck, or what is being set up."""
 
-    H = 76
+    H = 96
 
     def __init__(self, tabs: Sequence[tuple[str, str]], choose: Callable[[str], None], step: Callable[[int], None],
                  back: Callable[[], None], job: Callable[[], None]):
@@ -499,10 +522,14 @@ class TopBar(QWidget):
         lay.addWidget(self.wordmark)
         self.tab_box = QWidget()
         row = QHBoxLayout(self.tab_box)
-        row.setContentsMargins(36, 0, 0, 0)
+        row.setContentsMargins(24, 0, 0, 0)
         row.setSpacing(12)
         row.addWidget(KeyCap("L1", lambda: step(-1)))
-        self.tabs = PillRow(tabs, 6, quiet=True)
+        self.tabs = PillRow(tabs, 8, pad=16, quiet=True)
+        for key, (glyph, pastel) in {"home": ("home", "sage"), "get": ("bag", "sky"),
+                                     "mine": ("stack", "lavender")}.items():
+            if key in self.tabs.pills:
+                self.tabs.pills[key].set_icon(glyph, theme.PASTELS[pastel])
         self.tabs.chosen.connect(choose)
         row.addWidget(self.tabs)
         row.addWidget(KeyCap("R1", lambda: step(1)))
@@ -561,7 +588,7 @@ class OptionCard(Pressable):
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         p.setPen(QPen(QColor(theme.DANGER if self.danger else theme.ACCENT), 4) if focused else Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.ACCENT_SOFT if focused else theme.SURFACE_HI if self.underMouse() else theme.SURFACE))
-        p.drawRoundedRect(r, 20, 20)
+        p.drawRoundedRect(r, 24, 24)
         tf, sf = font(18, True), font(15)
         tm, sm = QFontMetrics(tf), QFontMetrics(sf)
         x, w = r.x() + 20, r.width() - 32
@@ -627,7 +654,7 @@ class BigPicture(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.BG_RAISED))
         r = QRectF(self.rect())
-        p.drawRoundedRect(r, r.width() * 0.13, r.width() * 0.13)
+        p.drawRoundedRect(r, 30, 30)
         side = r.width() * 0.63
         box = QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
         if self.picture is not None:

@@ -1,12 +1,25 @@
 """Colours, fonts and stylesheet: Arcadia's design language (github.com/PossiblyPengu/arcadia, DESIGN.md), so the
-sister apps look like one suite. Two schemes: dusk (pastels on deep violet, the default next to Steam's dark UI) and
-cloud (light pastels). Sized for the Deck's 1280×800 screen."""
+sister apps look like one suite. Two schemes: cloud (light pastels, Arcadia's default) and dusk (pastels on deep
+violet). Sized for the Deck's 1280×800 screen."""
 
 from pathlib import Path
 
 FONTS = Path(__file__).resolve().parent / "fonts"
 BODY_FONT = "Nunito"
 TITLE_FONT = "Fraunces"
+
+# Arcadia's console and section pastels, with their dark inks (used by the top bar's tab chips and badges).
+PASTELS = {
+    "peach": ("#f7c19a", "#4a2a14"),
+    "butter": ("#f5dd9b", "#463812"),
+    "sage": ("#bcd9b0", "#26391f"),
+    "mint": ("#addfcf", "#163a31"),
+    "sky": ("#b3cdef", "#1b2c45"),
+    "lavender": ("#cdbdf0", "#2f2448"),
+    "pink": ("#f2b6cf", "#4a1f33"),
+    "rose": ("#f4b0a6", "#4a221c"),
+    "cloud": ("#d4cee0", "#2e2a3a"),
+}
 
 SCHEMES = {
     "dusk": dict(
@@ -16,13 +29,13 @@ SCHEMES = {
         ON_GREEN="#1d3a1a", DANGER="#f2a39a", RAIL="#1a1827", PILL="#f6f1fa", ON_PILL="#1f1d2e", CONSOLE="#16141f",
     ),
     "cloud": dict(
-        BG="#f4eff8", BG_RAISED="#ffffff", SURFACE="#ece4f6", SURFACE_HI="#e2d7f0", LINE="#e2d9ec",
+        BG="#f4eff8", BG_RAISED="#ffffff", SURFACE="#ece4f6", SURFACE_HI="#e2d7f0", LINE="#eee7f4",
         TEXT="#3a3150", TEXT_DIM="#564c6c", MUTED="#7d7394", ACCENT="#f08fae", ACCENT_HI="#f4a8c0",
         ACCENT_DARK="#d9708f", ACCENT_SOFT="#fbe3ec", ON_ACCENT="#3a1f2e", GREEN="#86bf7f", GREEN_HI="#9fd098",
         ON_GREEN="#1d3a1a", DANGER="#c0566a", RAIL="#efe8f6", PILL="#3a3150", ON_PILL="#ffffff", CONSOLE="#faf7fc",
     ),
 }
-SCHEME = "dusk"
+SCHEME = "cloud"
 
 
 def stylesheet() -> str:
@@ -30,9 +43,9 @@ def stylesheet() -> str:
 QWidget {{ background: transparent; color: {TEXT}; font-family: "{BODY_FONT}"; font-size: 18px; font-weight: 600; }}
 QMainWindow, QDialog#page {{ background: {BG}; }}
 QWidget#root {{ background: {BG}; }}
-QLabel#h1 {{ font-family: "{TITLE_FONT}"; font-size: 34px; font-weight: 600; }}
-QLabel#h2 {{ font-family: "{TITLE_FONT}"; font-size: 24px; font-weight: 600; color: {TEXT}; }}
-QLabel#section {{ font-size: 15px; font-weight: 800; color: {MUTED}; }}
+QLabel#h1 {{ font-family: "{TITLE_FONT}"; font-size: 38px; font-weight: 600; }}
+QLabel#h2 {{ font-family: "{TITLE_FONT}"; font-size: 28px; font-weight: 600; color: {TEXT}; }}
+QLabel#section {{ font-size: 16px; font-weight: 800; color: {MUTED}; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#dim {{ color: {TEXT_DIM}; }}
 QLabel#status {{ font-size: 22px; font-weight: 700; }}
@@ -41,8 +54,8 @@ QLabel#chip {{ background: {SURFACE}; color: {TEXT_DIM}; border-radius: 14px; pa
   font-weight: 800; }}
 QLabel#body {{ font-size: 18px; }}
 QLabel#name {{ font-family: "{TITLE_FONT}"; font-size: 50px; font-weight: 600; }}
-QLabel#group {{ font-size: 18px; font-weight: 800; color: {TEXT_DIM}; }}
-QLabel#wordmark {{ font-family: "{TITLE_FONT}"; font-size: 30px; font-weight: 600; }}
+QLabel#group {{ font-family: "{TITLE_FONT}"; font-size: 22px; font-weight: 600; color: {TEXT}; }}
+QLabel#wordmark {{ font-family: "{TITLE_FONT}"; font-size: 34px; font-weight: 600; }}
 
 QPushButton {{
   background: {SURFACE}; border: 3px solid {SURFACE}; border-radius: 29px;
@@ -59,7 +72,7 @@ QPushButton#play:hover {{ background: {GREEN_HI}; border-color: {GREEN_HI}; }}
 QPushButton#danger {{ color: {DANGER}; }}
 QPushButton#main {{ background: {SURFACE_HI}; border-color: {SURFACE_HI}; color: {TEXT}; border-radius: 22px;
   min-height: 50px; font-size: 22px; font-weight: 800; }}
-QPushButton#space {{ background: transparent; border: none; color: {TEXT_DIM}; font-size: 17px; font-weight: 700;
+QPushButton#space {{ background: transparent; border: none; color: {MUTED}; font-size: 17px; font-weight: 700;
   padding: 0; min-height: 40px; }}
 QPushButton#key {{ padding: 2px 0; min-height: 40px; min-width: 0; border-radius: 14px; font-size: 22px; font-weight: 700; }}
 QPushButton#key:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; color: {TEXT}; }}
@@ -98,9 +111,9 @@ QToolTip {{ background: {BG_RAISED}; color: {TEXT}; border: 1px solid {LINE}; }}
 
 
 def use(scheme: str) -> None:
-    """Switch every colour (and STYLE) to `scheme` ("dusk" or "cloud"; anything else is dusk)."""
+    """Switch every colour (and STYLE) to `scheme` ("cloud" or "dusk"; anything else is cloud)."""
     global SCHEME, STYLE
-    SCHEME = scheme if scheme in SCHEMES else "dusk"
+    SCHEME = scheme if scheme in SCHEMES else "cloud"
     globals().update(SCHEMES[SCHEME])
     STYLE = stylesheet()
 
@@ -115,4 +128,4 @@ def load_fonts() -> None:
 
 BG = BG_RAISED = SURFACE = SURFACE_HI = LINE = TEXT = TEXT_DIM = MUTED = ACCENT = ACCENT_HI = ACCENT_DARK = ""
 ACCENT_SOFT = ON_ACCENT = GREEN = GREEN_HI = ON_GREEN = DANGER = RAIL = PILL = ON_PILL = CONSOLE = STYLE = ""
-use("dusk")
+use("cloud")

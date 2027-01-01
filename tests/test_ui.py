@@ -3525,14 +3525,14 @@ class TestWindow(Env):
 
     def test_the_look_switches_between_dusk_and_cloud_and_is_remembered(self):
         from deckhand import theme
-        self.assertEqual(theme.SCHEME, "dusk")
+        self.assertEqual(theme.SCHEME, "cloud")
         try:
             self.win.switch_look()
-            self.assertEqual((theme.SCHEME, theme.BG), ("cloud", theme.SCHEMES["cloud"]["BG"]))
-            self.assertEqual(self.win.paths.state()["look"], "cloud")
-            self.assertIn(theme.SCHEMES["cloud"]["ACCENT"], self.qapp.styleSheet())
+            self.assertEqual((theme.SCHEME, theme.BG), ("dusk", theme.SCHEMES["dusk"]["BG"]))
+            self.assertEqual(self.win.paths.state()["look"], "dusk")
+            self.assertIn(theme.SCHEMES["dusk"]["ACCENT"], self.qapp.styleSheet())
         finally:
-            theme.use("dusk")
+            theme.use("cloud")
             self.qapp.setStyleSheet(theme.STYLE)
 
     def test_a_program_picked_outside_the_install_keeps_its_folder(self):

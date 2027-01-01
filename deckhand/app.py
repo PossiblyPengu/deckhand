@@ -2198,7 +2198,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     app.setStyle("Fusion")
     theme.load_fonts()
-    theme.use(core.Paths.default().state().get("look", "dusk"))
+    theme.use(core.Paths.default().state().get("look", "cloud"))
     app.setStyleSheet(theme.STYLE)
     win = MainWindow()
     instance = SingleInstance()

@@ -6,9 +6,9 @@ focus and motion; this file only says how Deckhand applies it. `deckhand/theme.p
 
 ## What is shared
 
-- **Colour:** the same two schemes. **Dusk** (pastels on deep violet) is Deckhand's default, because it is mostly used in Game
-  Mode; **Cloud** (light pastels) is Arcadia's. ☰ Menu → Light look or Dark look switches between them. Pink is the one accent, for the focus ring,
-  the main button and progress.
+- **Colour:** the same two schemes as Arcadia. **Cloud** (light pastels) is the default; ☰ Menu → Dark look switches to
+  **Dusk** (pastels on deep violet), and Light look switches back. Pink is the one accent, for the focus ring,
+  the main button and progress. The tab chips use Arcadia's pastels and dark inks.
 - **Type:** Fraunces SemiBold for titles and the wordmark, Nunito for everything else. Both are bundled in
   `deckhand/fonts` (SIL Open Font License).
 - **Shape:** rounded cards, pill buttons and chips.
@@ -17,7 +17,8 @@ focus and motion; this file only says how Deckhand applies it. `deckhand/theme.p
 
 ## What is Deckhand's own
 
-- **Three tabs** (Home, Get apps, My apps) across the top, which L1 and R1 switch between from anywhere. Where Arcadia's
+- **Three tabs** (Home, Get apps, My apps) across the top beside the wordmark, as Arcadia puts its own pages beside its
+  wordmark, with pastel chips like Arcadia's settings rail. L1 and R1 switch between them from anywhere. Where Arcadia's
   settings have a rail of setting groups, Deckhand has one place to get things and one for what is there. My apps wears
   the number of updates waiting. Each tab remembers the tile you were on.
 - **Tiles** for apps and setup files, all one size: five to a row on the Deck (`tiles.py`). A picture, the name, one short

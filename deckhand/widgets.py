@@ -52,7 +52,20 @@ def draw_glyph(p: QPainter, r: QRectF, kind: str, color: QColor) -> None:
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
     x, y, w, h = r.x(), r.y(), r.width(), r.height()
-    if kind == "folder":
+    if kind == "home":  # Home tab: a little house
+        path = QPainterPath()
+        path.moveTo(x + w * 0.12, y + h * 0.46)
+        path.lineTo(x + w * 0.5, y + h * 0.12)
+        path.lineTo(x + w * 0.88, y + h * 0.46)
+        path.lineTo(x + w * 0.88, y + h * 0.88)
+        path.lineTo(x + w * 0.58, y + h * 0.88)
+        path.lineTo(x + w * 0.58, y + h * 0.62)
+        path.lineTo(x + w * 0.42, y + h * 0.62)
+        path.lineTo(x + w * 0.42, y + h * 0.88)
+        path.lineTo(x + w * 0.12, y + h * 0.88)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif kind == "folder":
         path = QPainterPath()
         path.moveTo(x, y + h * 0.25)
         path.lineTo(x + w * 0.38, y + h * 0.25)
@@ -228,14 +241,14 @@ class Hint(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = QRectF(4, 7, self.key_w, 26)
-        p.setBrush(QColor(theme.TEXT_DIM if not self.isDown() else theme.ACCENT))
+        p.setBrush(QColor(theme.ACCENT if self.isDown() else theme.TEXT))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(c, 13, 13)
         p.setFont(_font(14 if len(self.glyph) == 1 else 13, True))
         p.setPen(QColor(theme.BG))
         p.drawText(c, Qt.AlignmentFlag.AlignCenter, self.glyph)
         p.setFont(_font(16, True))
-        p.setPen(QColor(theme.TEXT_DIM))
+        p.setPen(QColor(theme.MUTED))
         p.drawText(QRectF(self.key_w + 12, 0, self.width() - self.key_w - 12, self.height()),
                    Qt.AlignmentFlag.AlignVCenter, self.text_)
         p.end()
@@ -244,10 +257,10 @@ class Hint(QPushButton):
 class HintBar(QFrame):
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(52)
+        self.setFixedHeight(56)
         self.restyle()
         self.lay = QHBoxLayout(self)
-        self.lay.setContentsMargins(24, 0, 24, 0)
+        self.lay.setContentsMargins(40, 0, 40, 0)
         self.lay.setSpacing(18)
         self.left = label("", "muted", wrap=False)
         self.lay.addWidget(self.left)
@@ -255,7 +268,7 @@ class HintBar(QFrame):
         self.hints: list[Hint] = []
 
     def restyle(self) -> None:
-        self.setStyleSheet(f"HintBar {{ background: {theme.BG_RAISED}; border-top: 1px solid {theme.LINE}; }}")
+        self.setStyleSheet(f"HintBar {{ background: {theme.BG}; border-top: none; }}")
 
     def set_hints(self, hints: list[tuple[str, str, Callable]], note: str = "") -> None:
         for h in self.hints:
@@ -571,13 +584,6 @@ class Sheet(QWidget):
         scrim = QColor(10, 8, 22) if theme.SCHEME == "dusk" else QColor(58, 49, 80)
         scrim.setAlpha(int((185 if theme.SCHEME == "dusk" else 130) * max(self._fade, 0.0)))
         p.fillRect(self.rect(), scrim)
-        # A soft shadow under the card.
-        c = QRectF(self.card.geometry())
-        if c.isValid():
-            for i, a in enumerate((26, 18, 10)):
-                shadow = QPainterPath()
-                shadow.addRoundedRect(c.adjusted(-4 - i * 4, -2 - i * 3, 4 + i * 4, 10 + i * 5), 34 + i * 4, 34 + i * 4)
-                p.fillPath(shadow, QColor(0, 0, 0, int(a * self._fade)))
         p.end()
 
     def keyPressEvent(self, e) -> None:  # noqa: N802
@@ -685,13 +691,6 @@ class Notice(QFrame):
         self.setObjectName("notice")
         self.setStyleSheet(f"QFrame#notice {{ background: {theme.BG_RAISED}; border: 2px solid {theme.LINE};"
                            " border-radius: 26px; }")
-        from PyQt6.QtWidgets import QGraphicsDropShadowEffect
-
-        shadow = QGraphicsDropShadowEffect(self)  # (so it stands off whatever is behind it)
-        shadow.setBlurRadius(28)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 90 if theme.SCHEME == "dusk" else 45))
-        self.setGraphicsEffect(shadow)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 12, 24, 12)
         lay.setSpacing(14)
